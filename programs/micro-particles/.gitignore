@@ -1,0 +1,31 @@
+# 构建产物
+/qt/micro-particles
+/qt/nbodyqt
+/qt/nbodyqt-test
+/qt/nbody_bench
+/wasm/*.wasm
+/wasm/*.sha384
+/qt/*.o
+/qt/moc_*.cpp
+/qt/*.moc
+
+# 存档与临时输出 (测试/运行产物, 不入库)
+/qt/nbody.save
+/qt/*.save
+/qt/saves/
+/qt/err.log
+/qt/out.bin
+/tmp_*.bin
+
+# 开发调试脚本 (一次性验证用, 不入库)
+/qt/dbg*.cu
+/physics/target/
+/physics/Cargo.lock
+
+# 编辑器/工具私有状态
+.atomcode/
+.vscode/
+.idea/
+
+# 会话记录 (工具自动生成, 不入版本库)
+session-*.md

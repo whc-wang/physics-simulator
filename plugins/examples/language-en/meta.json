@@ -1,0 +1,20 @@
+{
+  "schema": "physics-simulator.plugin/1",
+  "id": "english",
+  "name": "English",
+  "version": "1.0.0",
+  "type": "language",
+  "description": "English translations for the launcher and both simulation programs.",
+  "author": "physics-simulator",
+  "license": "MIT",
+  "language": {
+    "locale": "en",
+    "name": "English",
+    "files": [
+      "lang/common.json",
+      "lang/launcher.json",
+      "lang/nbody-gravity.json",
+      "lang/micro-particles.json"
+    ]
+  }
+}

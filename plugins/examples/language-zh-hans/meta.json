@@ -1,0 +1,17 @@
+{
+  "schema": "physics-simulator.plugin/1",
+  "id": "zh-hans",
+  "name": "简体中文",
+  "version": "1.0.0",
+  "type": "language",
+  "description": "简体中文界面语言包。",
+  "author": "physics-simulator",
+  "license": "MIT",
+  "language": {
+    "locale": "zh-Hans",
+    "name": "简体中文",
+    "files": [
+      "lang/zh-Hans.json"
+    ]
+  }
+}

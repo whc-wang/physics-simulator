@@ -1,0 +1,15 @@
+{
+  "schema": "physics-simulator.plugin/1",
+  "id": "aurora",
+  "name": "Aurora Theme",
+  "version": "1.0.0",
+  "type": "ui",
+  "description": "Purple-cyan aurora theme with a custom logo and card artwork.",
+  "author": "physics-simulator",
+  "license": "MIT",
+  "ui": {
+    "stylesheet": "ui/aurora.qss",
+    "logo": "images/logo.png",
+    "images_dir": "images"
+  }
+}

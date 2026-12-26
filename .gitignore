@@ -1,0 +1,20 @@
+# 构建产物
+/physics-simulator
+/launcher/physics-simulator
+/launcher/*.o
+/launcher/moc_*.cpp
+/launcher/*.moc
+/programs/*/qt/nbody-gravity
+/programs/*/qt/micro-particles
+
+# 临时存档 / 输出
+*.save
+*.tmp
+
+# 编辑器 / 工具
+.DS_Store
+.idea/
+.vscode/
+
+# 会话记录
+session-*.md

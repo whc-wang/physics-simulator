@@ -1,0 +1,17 @@
+{
+  "schema": "physics-simulator.plugin/1",
+  "id": "zh-hant",
+  "name": "繁體中文",
+  "version": "1.0.0",
+  "type": "language",
+  "description": "繁體中文語言包。",
+  "author": "physics-simulator",
+  "license": "MIT",
+  "language": {
+    "locale": "zh-Hant",
+    "name": "繁體中文",
+    "files": [
+      "lang/zh-Hant.json"
+    ]
+  }
+}

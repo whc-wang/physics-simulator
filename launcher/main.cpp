@@ -1,0 +1,542 @@
+// physics-simulator 主入口: 启动各子程序、管理语言/UI 插件。
+#include "ps_common.h"
+
+#include <QApplication>
+#include <QDialog>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QStandardPaths>
+#include <QTextStream>
+#include <QVBoxLayout>
+#include <QCommandLineParser>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QTimer>
+#include <cstdio>
+#include <algorithm>
+#include <functional>
+#include <utility>
+
+namespace {
+
+struct ProgramDef {
+    QString id;
+    QString name;
+    QString desc;
+};
+
+QVector<ProgramDef> programDefs() {
+    return {
+        { QStringLiteral("nbody-gravity"),
+          QString::fromUtf8("N体万有引力系统模拟"),
+          QString::fromUtf8("N 体引力模拟：双星 / 三体 / 星团 / 星云 / 宇宙预设，CUDA Barnes-Hut 四叉树，实时交互。") },
+        { QStringLiteral("micro-particles"),
+          QString::fromUtf8("微观粒子模拟"),
+          QString::fromUtf8("微观粒子物理：电荷 / 洛伦兹 / 强 / 弱相互作用，SU(2) 格点，3D 粒子模拟。") },
+    };
+}
+
+const ProgramDef* findProgramDef(const QString& id) {
+    static const QVector<ProgramDef> defs = programDefs();
+    for (const ProgramDef& d : defs) if (d.id == id) return &d;
+    return nullptr;
+}
+
+QString normalizeProgramId(QString id) {
+    id = id.trimmed().toLower();
+    if (id == "gravity" || id == "nbody" || id == "nbodyqt") return QStringLiteral("nbody-gravity");
+    if (id == "micro" || id == "particles" || id == "nbodyqt-test") return QStringLiteral("micro-particles");
+    return id;
+}
+
+QString activeLanguageName() {
+    for (const ps::PluginInfo& p : ps::plugins())
+        if (p.type == "language" && p.id == ps::activeLanguageId()) return p.languageName;
+    return QString();
+}
+
+QString activeUiName() {
+    for (const ps::PluginInfo& p : ps::plugins())
+        if (p.type == "ui" && p.id == ps::activeUiId()) return p.name;
+    return QString();
+}
+
+class PluginDialog : public QDialog {
+public:
+    explicit PluginDialog(QWidget* parent, std::function<void()> onChanged)
+        : QDialog(parent), m_onChanged(std::move(onChanged)) {
+        setModal(true);
+        resize(680, 580);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(18, 18, 18, 14);
+        root->setSpacing(8);
+
+        m_langTitle = new QLabel(this);
+        m_langTitle->setObjectName(QStringLiteral("dialogSectionTitle"));
+        root->addWidget(m_langTitle);
+        m_langHint = new QLabel(this);
+        m_langHint->setObjectName(QStringLiteral("dialogHint"));
+        m_langHint->setWordWrap(true);
+        root->addWidget(m_langHint);
+        m_langList = new QListWidget(this);
+        m_langList->setMinimumHeight(120);
+        root->addWidget(m_langList);
+
+        m_uiTitle = new QLabel(this);
+        m_uiTitle->setObjectName(QStringLiteral("dialogSectionTitle"));
+        root->addWidget(m_uiTitle);
+        m_uiHint = new QLabel(this);
+        m_uiHint->setObjectName(QStringLiteral("dialogHint"));
+        m_uiHint->setWordWrap(true);
+        root->addWidget(m_uiHint);
+        m_uiList = new QListWidget(this);
+        m_uiList->setMinimumHeight(120);
+        root->addWidget(m_uiList);
+
+        m_errors = new QLabel(this);
+        m_errors->setObjectName(QStringLiteral("pluginErrors"));
+        m_errors->setWordWrap(true);
+        m_errors->hide();
+        root->addWidget(m_errors);
+
+        m_hint = new QLabel(this);
+        m_hint->setObjectName(QStringLiteral("dialogHint"));
+        m_hint->setWordWrap(true);
+        root->addWidget(m_hint);
+
+        auto* buttons = new QHBoxLayout();
+        m_import = new QPushButton(this);
+        m_reload = new QPushButton(this);
+        m_openDir = new QPushButton(this);
+        m_close = new QPushButton(this);
+        buttons->addWidget(m_import);
+        buttons->addWidget(m_reload);
+        buttons->addWidget(m_openDir);
+        buttons->addStretch(1);
+        buttons->addWidget(m_close);
+        root->addLayout(buttons);
+
+        QObject::connect(m_langList, &QListWidget::itemSelectionChanged, this, [this]() {
+            const QListWidgetItem* it = m_langList->currentItem();
+            if (!it) return;
+            const QString id = it->data(Qt::UserRole).toString();
+            if (id == ps::languageSelection()) return;
+            if (ps::setActiveLanguage(id)) {
+                retranslate();
+                if (m_onChanged) m_onChanged();
+            }
+        });
+        QObject::connect(m_uiList, &QListWidget::itemSelectionChanged, this, [this]() {
+            const QListWidgetItem* it = m_uiList->currentItem();
+            if (!it) return;
+            const QString id = it->data(Qt::UserRole).toString();
+            if (id == ps::activeUiId()) return;
+            if (ps::setActiveUi(id)) {
+                retranslate();
+                if (m_onChanged) m_onChanged();
+            }
+        });
+        QObject::connect(m_import, &QPushButton::clicked, this, [this]() { importZip(); });
+        QObject::connect(m_reload, &QPushButton::clicked, this, [this]() {
+            ps::refreshPlugins();
+            retranslate();
+            if (m_onChanged) m_onChanged();
+        });
+        QObject::connect(m_openDir, &QPushButton::clicked, this, [this]() {
+            const QString dir = ps::pluginUserDir();
+            QDir().mkpath(dir);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        });
+        QObject::connect(m_close, &QPushButton::clicked, this, [this]() { accept(); });
+
+        retranslate();
+    }
+
+private:
+    void retranslate() {
+        setWindowTitle(ps::tr(QString::fromUtf8("插件管理")));
+        m_langTitle->setText(ps::tr(QString::fromUtf8("语言插件")));
+        m_langHint->setText(ps::tr(QString::fromUtf8("选择界面语言。子程序在下次启动时使用所选语言。")));
+        m_uiTitle->setText(ps::tr(QString::fromUtf8("UI 插件")));
+        m_uiHint->setText(ps::tr(QString::fromUtf8("选择界面主题。子程序在下次启动时使用所选主题。")));
+        m_import->setText(ps::tr(QString::fromUtf8("导入插件 (.zip)...")));
+        m_reload->setText(ps::tr(QString::fromUtf8("重新扫描")));
+        m_openDir->setText(ps::tr(QString::fromUtf8("打开插件目录")));
+        m_close->setText(ps::tr(QString::fromUtf8("关闭")));
+        m_hint->setText(ps::tr(QString::fromUtf8("插件包为 .zip，顶层必须包含 meta.json；语言文件放在 lang/，图片放在 images/。规范与示例见 plugins/README.md。")));
+        populateLists();
+        refreshErrors();
+    }
+
+    void populateLists() {
+        {
+            QSignalBlocker blocker(m_langList);
+            m_langList->clear();
+            QString autoLabel = ps::tr(QString::fromUtf8("自动（系统语言）"));
+            const QString resolvedLang = activeLanguageName();
+            if (!resolvedLang.isEmpty()) autoLabel += QStringLiteral(" — ") + resolvedLang;
+            auto* autoItem = new QListWidgetItem(autoLabel);
+            autoItem->setData(Qt::UserRole, QStringLiteral("auto"));
+            autoItem->setToolTip(ps::tr(QString::fromUtf8("根据系统语言自动选择；无法识别时使用 English。")));
+            m_langList->addItem(autoItem);
+            QVector<ps::PluginInfo> languagePlugins = ps::pluginsOfType(QStringLiteral("language"));
+            auto langRank = [](const QString& pluginId) {
+                if (pluginId == QStringLiteral("zh-hans")) return 0;
+                if (pluginId == QStringLiteral("zh-hant")) return 1;
+                if (pluginId == QStringLiteral("english")) return 2;
+                return 3;
+            };
+            std::sort(languagePlugins.begin(), languagePlugins.end(),
+                [&](const ps::PluginInfo& a, const ps::PluginInfo& b) {
+                    const int ra = langRank(a.id), rb = langRank(b.id);
+                    return ra != rb ? ra < rb : a.name < b.name;
+                });
+            for (const ps::PluginInfo& p : languagePlugins) {
+                QString label = p.languageName;
+                if (p.name != p.languageName && !p.name.isEmpty()) label += QStringLiteral(" — ") + p.name;
+                label += QStringLiteral("  [") + p.id + QStringLiteral(" ") + p.version + QStringLiteral("]");
+                auto* it = new QListWidgetItem(label);
+                it->setData(Qt::UserRole, p.id);
+                it->setToolTip(pluginTooltip(p));
+                m_langList->addItem(it);
+            }
+            int row = 0;
+            for (int i = 0; i < m_langList->count(); ++i) {
+                if (m_langList->item(i)->data(Qt::UserRole).toString() == ps::languageSelection()) { row = i; break; }
+            }
+            m_langList->setCurrentRow(row);
+        }
+        {
+            QSignalBlocker blocker(m_uiList);
+            m_uiList->clear();
+            auto* builtin = new QListWidgetItem(ps::tr(QString::fromUtf8("基础主题（内置）")));
+            builtin->setData(Qt::UserRole, QString());
+            builtin->setToolTip(ps::tr(QString::fromUtf8("内置深色基础主题")));
+            m_uiList->addItem(builtin);
+            for (const ps::PluginInfo& p : ps::pluginsOfType(QStringLiteral("ui"))) {
+                const QString label = p.name + QStringLiteral("  [") + p.id + QStringLiteral(" ") + p.version + QStringLiteral("]");
+                auto* it = new QListWidgetItem(label);
+                it->setData(Qt::UserRole, p.id);
+                it->setToolTip(pluginTooltip(p));
+                m_uiList->addItem(it);
+            }
+            int row = 0;
+            for (int i = 0; i < m_uiList->count(); ++i) {
+                if (m_uiList->item(i)->data(Qt::UserRole).toString() == ps::activeUiId()) { row = i; break; }
+            }
+            m_uiList->setCurrentRow(row);
+        }
+    }
+
+    QString pluginTooltip(const ps::PluginInfo& p) const {
+        QStringList lines;
+        if (!p.description.isEmpty()) lines << p.description;
+        if (!p.author.isEmpty()) lines << (ps::tr(QString::fromUtf8("作者：")) + p.author);
+        if (!p.license.isEmpty()) lines << (ps::tr(QString::fromUtf8("许可：")) + p.license);
+        if (!p.locale.isEmpty()) lines << (ps::tr(QString::fromUtf8("语言：")) + p.locale);
+        lines << p.sourcePath;
+        return lines.join(QStringLiteral("\n"));
+    }
+
+    void refreshErrors() {
+        const QStringList errs = ps::pluginErrors();
+        if (errs.isEmpty()) { m_errors->clear(); m_errors->hide(); return; }
+        QStringList shown = errs.mid(0, 5);
+        QString text = ps::tr(QString::fromUtf8("加载错误：")) + QStringLiteral("\n") + shown.join(QStringLiteral("\n"));
+        if (errs.size() > 5) text += QStringLiteral("\n") + ps::tr(QString::fromUtf8("... 还有 %1 条")).arg(errs.size() - 5);
+        m_errors->setText(text);
+        m_errors->show();
+    }
+
+    void importZip() {
+        const QString path = QFileDialog::getOpenFileName(this, ps::tr(QString::fromUtf8("导入插件包")),
+            QDir::homePath(), ps::tr(QString::fromUtf8("插件包 (*.zip)")));
+        if (path.isEmpty()) return;
+        QString err;
+        if (!ps::importPluginZip(path, &err)) {
+            QMessageBox::warning(this, ps::tr(QString::fromUtf8("导入失败")), err);
+            return;
+        }
+        retranslate();
+        if (m_onChanged) m_onChanged();
+        QMessageBox::information(this, ps::tr(QString::fromUtf8("导入成功")),
+            ps::tr(QString::fromUtf8("插件已导入并加载，请在列表中选择以启用。")));
+    }
+
+    std::function<void()> m_onChanged;
+    QLabel* m_langTitle = nullptr;
+    QLabel* m_langHint = nullptr;
+    QLabel* m_uiTitle = nullptr;
+    QLabel* m_uiHint = nullptr;
+    QLabel* m_errors = nullptr;
+    QLabel* m_hint = nullptr;
+    QListWidget* m_langList = nullptr;
+    QListWidget* m_uiList = nullptr;
+    QPushButton* m_import = nullptr;
+    QPushButton* m_reload = nullptr;
+    QPushButton* m_openDir = nullptr;
+    QPushButton* m_close = nullptr;
+};
+
+class LauncherWindow : public QWidget {
+public:
+    explicit LauncherWindow(QWidget* parent = nullptr) : QWidget(parent) {
+        setMinimumSize(780, 520);
+        resize(940, 580);
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(28, 24, 28, 20);
+        root->setSpacing(14);
+
+        auto* header = new QHBoxLayout();
+        m_logo = new QLabel(this);
+        m_logo->setFixedSize(44, 44);
+        m_logo->setAlignment(Qt::AlignCenter);
+        header->addWidget(m_logo);
+        auto* titles = new QVBoxLayout();
+        titles->setSpacing(2);
+        m_title = new QLabel(this);
+        m_title->setObjectName(QStringLiteral("launcherTitle"));
+        titles->addWidget(m_title);
+        m_subtitle = new QLabel(this);
+        m_subtitle->setObjectName(QStringLiteral("launcherSubtitle"));
+        titles->addWidget(m_subtitle);
+        header->addLayout(titles);
+        header->addStretch(1);
+        m_pluginButton = new QPushButton(this);
+        header->addWidget(m_pluginButton);
+        root->addLayout(header);
+
+        m_section = new QLabel(this);
+        m_section->setObjectName(QStringLiteral("launcherSection"));
+        root->addWidget(m_section);
+
+        auto* cardsLayout = new QHBoxLayout();
+        cardsLayout->setSpacing(16);
+        for (const ProgramDef& def : programDefs()) {
+            auto* card = new QFrame(this);
+            card->setObjectName(QStringLiteral("programCard"));
+            card->setMinimumHeight(205);
+            card->setMaximumHeight(235);
+            auto* cl = new QVBoxLayout(card);
+            cl->setContentsMargins(18, 16, 18, 14);
+            cl->setSpacing(8);
+            Card c;
+            c.id = def.id;
+            c.nameSource = def.name;
+            c.descSource = def.desc;
+            c.title = new QLabel(card);
+            c.title->setObjectName(QStringLiteral("programTitle"));
+            c.title->setWordWrap(true);
+            cl->addWidget(c.title);
+            c.desc = new QLabel(card);
+            c.desc->setObjectName(QStringLiteral("programDesc"));
+            c.desc->setWordWrap(true);
+            c.desc->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+            cl->addWidget(c.desc, 1);
+            auto* row = new QHBoxLayout();
+            c.status = new QLabel(card);
+            c.status->setObjectName(QStringLiteral("programStatus"));
+            row->addWidget(c.status);
+            row->addStretch(1);
+            c.button = new QPushButton(card);
+            c.button->setObjectName(QStringLiteral("launchButton"));
+            row->addWidget(c.button);
+            cl->addLayout(row);
+            cardsLayout->addWidget(card, 1);
+            QObject::connect(c.button, &QPushButton::clicked, this, [this, id = c.id]() { launch(id); });
+            m_cards.append(c);
+        }
+        root->addLayout(cardsLayout);
+        root->addStretch(1);
+
+        m_footer = new QLabel(this);
+        m_footer->setObjectName(QStringLiteral("footerInfo"));
+        m_footer->setWordWrap(true);
+        root->addWidget(m_footer);
+
+        QObject::connect(m_pluginButton, &QPushButton::clicked, this, [this]() { showPluginManager(); });
+
+        retranslate();
+    }
+
+    void showPluginManager() {
+        PluginDialog dlg(this, [this]() { retranslate(); });
+        dlg.exec();
+    }
+
+    void retranslate() {
+        setWindowTitle(ps::tr(QString::fromUtf8("物理仿真套件 · Physics Simulator")));
+        m_title->setText(ps::tr(QString::fromUtf8("物理仿真套件")));
+        m_subtitle->setText(ps::tr(QString::fromUtf8("一系列物理仿真软件 · Physics Simulator")));
+        m_section->setText(ps::tr(QString::fromUtf8("程序")));
+        m_pluginButton->setText(ps::tr(QString::fromUtf8("插件管理")));
+        for (Card& c : m_cards) {
+            c.title->setText(ps::tr(c.nameSource));
+            c.desc->setText(ps::tr(c.descSource));
+            c.button->setText(ps::tr(QString::fromUtf8("启动")));
+        }
+        refreshPrograms();
+        QString lang = activeLanguageName();
+        if (lang.isEmpty()) lang = ps::tr(QString::fromUtf8("中文（内置）"));
+        if (ps::languageIsAuto()) lang += ps::tr(QString::fromUtf8("（自动）"));
+        const QString theme = ps::activeUiId().isEmpty()
+            ? ps::tr(QString::fromUtf8("基础主题")) : activeUiName();
+        QString info = ps::tr(QString::fromUtf8("语言：")) + lang
+            + QStringLiteral("    ") + ps::tr(QString::fromUtf8("主题：")) + theme
+            + QStringLiteral("    ") + ps::tr(QString::fromUtf8("插件：")) + QString::number(ps::plugins().size());
+        if (!ps::pluginErrors().isEmpty())
+            info += QStringLiteral("    ") + ps::tr(QString::fromUtf8("加载错误：")) + QString::number(ps::pluginErrors().size());
+        m_footer->setText(info);
+        ps::applyUnifiedUi(this);
+        refreshLogo();
+    }
+
+private:
+    struct Card {
+        QString id;
+        QString nameSource;
+        QString descSource;
+        QLabel* title = nullptr;
+        QLabel* desc = nullptr;
+        QLabel* status = nullptr;
+        QPushButton* button = nullptr;
+    };
+
+    void refreshPrograms() {
+        for (Card& c : m_cards) {
+            const QString exe = ps::findProgramBinary(c.id);
+            c.status->setText(exe.isEmpty() ? ps::tr(QString::fromUtf8("未构建")) : ps::tr(QString::fromUtf8("已构建")));
+            c.status->setToolTip(exe.isEmpty()
+                ? ps::tr(QString::fromUtf8("未找到可执行文件。请在仓库根目录运行 ./build.sh 构建全部程序。")) : exe);
+        }
+    }
+
+    void refreshLogo() {
+        const QPixmap pm = ps::uiLogoPixmap();
+        if (pm.isNull()) {
+            m_logo->clear();
+            m_logo->hide();
+        } else {
+            m_logo->setPixmap(pm.scaled(m_logo->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            m_logo->show();
+        }
+    }
+
+    void launch(const QString& id) {
+        const ProgramDef* def = findProgramDef(id);
+        const QString name = def ? ps::tr(def->name) : id;
+        const QString exe = ps::findProgramBinary(id);
+        if (exe.isEmpty()) {
+            QMessageBox::warning(this, ps::tr(QString::fromUtf8("未找到程序")),
+                ps::tr(QString::fromUtf8("未找到 %1 的可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。")).arg(name));
+            return;
+        }
+        if (!QProcess::startDetached(exe, QStringList(), QFileInfo(exe).absolutePath())) {
+            QMessageBox::warning(this, ps::tr(QString::fromUtf8("启动失败")),
+                ps::tr(QString::fromUtf8("无法启动 %1：\n%2")).arg(name, exe));
+        }
+    }
+
+    QLabel* m_title = nullptr;
+    QLabel* m_subtitle = nullptr;
+    QLabel* m_section = nullptr;
+    QLabel* m_logo = nullptr;
+    QLabel* m_footer = nullptr;
+    QPushButton* m_pluginButton = nullptr;
+    QVector<Card> m_cards;
+};
+
+void printList() {
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QString::fromUtf8("程序:\n");
+    for (const ProgramDef& d : programDefs()) {
+        const QString bin = ps::findProgramBinary(d.id);
+        out << QStringLiteral("  ") << d.id << QStringLiteral("  ") << d.name << QStringLiteral("  ")
+            << (bin.isEmpty() ? QString::fromUtf8("(未构建)") : bin) << QStringLiteral("\n");
+    }
+    out << QString::fromUtf8("插件 (") << ps::plugins().size() << QString::fromUtf8("):\n");
+    for (const ps::PluginInfo& p : ps::plugins()) {
+        out << QStringLiteral("  [") << p.type << QStringLiteral("] ") << p.id << QStringLiteral(" ")
+            << p.version << QStringLiteral("  ") << p.name << QStringLiteral("  <- ") << p.sourcePath << QStringLiteral("\n");
+    }
+    const QStringList errs = ps::pluginErrors();
+    if (!errs.isEmpty()) {
+        out << QString::fromUtf8("插件错误:\n");
+        for (const QString& e : errs) out << QStringLiteral("  ") << e << QStringLiteral("\n");
+    }
+    QString lang = activeLanguageName();
+    if (lang.isEmpty()) lang = QString::fromUtf8("简体中文(内置)");
+    if (ps::languageIsAuto()) lang += QString::fromUtf8(" (自动)");
+    out << QString::fromUtf8("语言: ") << lang << QStringLiteral(" [") << ps::languageSelection()
+        << QString::fromUtf8("] (系统检测: ") << ps::systemLanguageId() << QStringLiteral(")\n");
+    const QString theme = activeUiName();
+    out << QString::fromUtf8("主题: ") << (theme.isEmpty() ? QString::fromUtf8("基础主题") : theme)
+        << QStringLiteral(" [") << (ps::activeUiId().isEmpty() ? QStringLiteral("builtin") : ps::activeUiId())
+        << QStringLiteral("]\n");
+    out.flush();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    ps::initialize(&app);
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QString::fromUtf8("物理仿真套件主入口：启动各物理仿真程序并管理语言/UI 插件"));
+    parser.addHelpOption();
+    QCommandLineOption listOpt(QStringList() << QStringLiteral("l") << QStringLiteral("list"),
+        QString::fromUtf8("列出子程序与插件后退出"));
+    QCommandLineOption openOpt(QStringLiteral("open"),
+        QString::fromUtf8("启动指定子程序后退出 (nbody-gravity | micro-particles)"), QStringLiteral("id"));
+    QCommandLineOption pluginDirOpt(QStringLiteral("plugin-dir"),
+        QString::fromUtf8("打印用户插件目录后退出"));
+    QCommandLineOption manageOpt(QStringList() << QStringLiteral("p") << QStringLiteral("plugins"),
+        QString::fromUtf8("打开插件管理窗口"));
+    parser.addOption(listOpt);
+    parser.addOption(openOpt);
+    parser.addOption(pluginDirOpt);
+    parser.addOption(manageOpt);
+    parser.process(app);
+
+    if (parser.isSet(pluginDirOpt)) {
+        QTextStream out(stdout);
+        out.setCodec("UTF-8");
+        out << ps::pluginUserDir() << QStringLiteral("\n");
+        return 0;
+    }
+    if (parser.isSet(listOpt)) {
+        printList();
+        return 0;
+    }
+    if (parser.isSet(openOpt)) {
+        const QString id = normalizeProgramId(parser.value(openOpt));
+        const QString exe = ps::findProgramBinary(id);
+        if (exe.isEmpty()) {
+            fprintf(stderr, "error: program not built: %s\n", id.toUtf8().constData());
+            return 1;
+        }
+        if (!QProcess::startDetached(exe, QStringList(), QFileInfo(exe).absolutePath())) {
+            fprintf(stderr, "error: failed to start: %s\n", exe.toUtf8().constData());
+            return 1;
+        }
+        return 0;
+    }
+
+    LauncherWindow win;
+    win.show();
+    if (parser.isSet(manageOpt)) {
+        QTimer::singleShot(0, &win, [&win]() { win.showPluginManager(); });
+    }
+    return app.exec();
+}
