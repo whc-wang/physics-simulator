@@ -2,19 +2,27 @@
 #include "ps_common.h"
 
 #include <QApplication>
+#include <QColor>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
+#include <QRadialGradient>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTextStream>
 #include <QVBoxLayout>
 #include <QCommandLineParser>
@@ -32,16 +40,22 @@ struct ProgramDef {
     QString id;
     QString name;
     QString desc;
+    QString tag;      // 卡片眉题 (技术品牌词, 不翻译)
+    QStringList tags; // 卡片标签 (技术词, 不翻译)
 };
 
 QVector<ProgramDef> programDefs() {
     return {
         { QStringLiteral("nbody-gravity"),
           QString::fromUtf8("N体万有引力系统模拟"),
-          QString::fromUtf8("N 体引力模拟：双星 / 三体 / 星团 / 星云 / 宇宙预设，CUDA Barnes-Hut 四叉树，实时交互。") },
+          QString::fromUtf8("N 体引力模拟：双星 / 三体 / 星团 / 星云 / 宇宙预设，CUDA Barnes-Hut 四叉树，实时交互。"),
+          QStringLiteral("N-BODY GRAVITY"),
+          { QStringLiteral("CUDA"), QStringLiteral("Barnes-Hut"), QStringLiteral("WebGL2") } },
         { QStringLiteral("micro-particles"),
           QString::fromUtf8("微观粒子模拟"),
-          QString::fromUtf8("微观粒子物理：电荷 / 洛伦兹 / 强 / 弱相互作用，SU(2) 格点，3D 粒子模拟。") },
+          QString::fromUtf8("微观粒子物理：电荷 / 洛伦兹 / 强 / 弱相互作用，SU(2) 格点，3D 粒子模拟。"),
+          QStringLiteral("MICRO-PARTICLES"),
+          { QStringLiteral("CUDA"), QStringLiteral("SU(2)"), QStringLiteral("3D") } },
     };
 }
 
@@ -70,15 +84,111 @@ QString activeUiName() {
     return QString();
 }
 
+// 程序卡片图标: 用 QPainter 绘制 (随当前主题强调色变化)。
+QPixmap makeProgramIcon(const QString& id) {
+    const int S = 56;
+    QPixmap pm(S * 2, S * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QColor accent(ps::paletteValue(QStringLiteral("accent")));
+    if (!accent.isValid()) accent = QColor(77, 141, 255);
+    QColor card(ps::paletteValue(QStringLiteral("cardFrom")));
+    if (!card.isValid()) card = QColor(21, 36, 62);
+    QLinearGradient tile(0, 0, S, S);
+    QColor top = accent; top.setAlpha(100);
+    QColor bottom = card; bottom.setAlpha(245);
+    tile.setColorAt(0.0, top);
+    tile.setColorAt(1.0, bottom);
+    QColor border = accent; border.setAlpha(140);
+    p.setPen(QPen(border, 1.0));
+    p.setBrush(tile);
+    p.drawRoundedRect(QRectF(0.5, 0.5, S - 1.0, S - 1.0), 15, 15);
+    const QPointF c(S / 2.0, S / 2.0);
+    if (id == QLatin1String("nbody-gravity")) {
+        for (int i = 0; i < 2; ++i) {
+            p.save();
+            p.translate(c);
+            p.rotate(i == 0 ? -28.0 : 34.0);
+            QPen orbit(QColor(150, 190, 255, 150));
+            orbit.setWidthF(1.2);
+            p.setPen(orbit);
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(QPointF(0, 0), 20.0, 8.0 + i * 2.0);
+            p.restore();
+        }
+        QRadialGradient sun(c, 7.0);
+        sun.setColorAt(0.0, QColor(255, 246, 205));
+        sun.setColorAt(0.35, QColor(255, 205, 120));
+        sun.setColorAt(1.0, QColor(255, 170, 80, 0));
+        p.setPen(Qt::NoPen);
+        p.setBrush(sun);
+        p.drawEllipse(c, 6.5, 6.5);
+        p.setBrush(QColor(120, 200, 255));
+        p.drawEllipse(QPointF(c.x() + 16.0, c.y() - 8.0), 2.6, 2.6);
+        p.setBrush(QColor(255, 170, 110));
+        p.drawEllipse(QPointF(c.x() - 12.0, c.y() + 11.0), 2.0, 2.0);
+    } else {
+        struct Dot { qreal x, y, r; int cr, cg, cb; };
+        const Dot dots[] = {
+            { 18.0, 22.0, 3.2, 255, 77, 64 },
+            { 34.0, 17.0, 2.8, 77, 140, 255 },
+            { 28.0, 32.0, 3.0, 77, 255, 242 },
+            { 40.0, 36.0, 2.4, 255, 230, 77 },
+            { 15.0, 39.0, 2.4, 89, 255, 115 },
+            { 24.0, 46.0, 2.0, 191, 153, 255 },
+        };
+        QPen link(QColor(170, 200, 255, 80));
+        link.setWidthF(1.0);
+        p.setPen(link);
+        const int links[][2] = { {0,1},{0,2},{1,2},{2,3},{0,4},{2,5} };
+        for (const auto& l : links) p.drawLine(QPointF(dots[l[0]].x, dots[l[0]].y), QPointF(dots[l[1]].x, dots[l[1]].y));
+        p.setPen(Qt::NoPen);
+        for (const Dot& d : dots) {
+            const QColor col(d.cr, d.cg, d.cb);
+            QRadialGradient glow(QPointF(d.x, d.y), d.r * 2.6);
+            QColor halo = col; halo.setAlpha(0);
+            glow.setColorAt(0.0, col);
+            glow.setColorAt(1.0, halo);
+            p.setBrush(QBrush(glow));
+            p.drawEllipse(QPointF(d.x, d.y), d.r * 2.6, d.r * 2.6);
+            p.setBrush(col);
+            p.drawEllipse(QPointF(d.x, d.y), d.r, d.r);
+        }
+    }
+    p.end();
+    return pm;
+}
+
+QString displayFontName() {
+    const QString eff = ps::effectiveFontFamily();
+    if (eff.isEmpty() || eff == ps::systemFontFamily()) return ps::tr(QString::fromUtf8("系统默认"));
+    return eff;
+}
+
+void repolish(QWidget* w) {
+    if (!w) return;
+    w->style()->unpolish(w);
+    w->style()->polish(w);
+    w->update();
+}
+
 class PluginDialog : public QDialog {
+
 public:
     explicit PluginDialog(QWidget* parent, std::function<void()> onChanged)
         : QDialog(parent), m_onChanged(std::move(onChanged)) {
+        setObjectName(QStringLiteral("pluginDialog"));
         setModal(true);
-        resize(680, 580);
+        resize(780, 720);
         auto* root = new QVBoxLayout(this);
-        root->setContentsMargins(18, 18, 18, 14);
-        root->setSpacing(8);
+        root->setContentsMargins(24, 20, 24, 18);
+        root->setSpacing(10);
+
+        m_title = new QLabel(this);
+        m_title->setObjectName(QStringLiteral("dialogTitle"));
+        root->addWidget(m_title);
 
         m_langTitle = new QLabel(this);
         m_langTitle->setObjectName(QStringLiteral("dialogSectionTitle"));
@@ -102,6 +212,17 @@ public:
         m_uiList->setMinimumHeight(120);
         root->addWidget(m_uiList);
 
+        m_fontTitle = new QLabel(this);
+        m_fontTitle->setObjectName(QStringLiteral("dialogSectionTitle"));
+        root->addWidget(m_fontTitle);
+        m_fontHint = new QLabel(this);
+        m_fontHint->setObjectName(QStringLiteral("dialogHint"));
+        m_fontHint->setWordWrap(true);
+        root->addWidget(m_fontHint);
+        m_fontCombo = new QComboBox(this);
+        m_fontCombo->setMaxVisibleItems(20);
+        root->addWidget(m_fontCombo);
+
         m_errors = new QLabel(this);
         m_errors->setObjectName(QStringLiteral("pluginErrors"));
         m_errors->setWordWrap(true);
@@ -118,6 +239,8 @@ public:
         m_reload = new QPushButton(this);
         m_openDir = new QPushButton(this);
         m_close = new QPushButton(this);
+        m_import->setObjectName(QStringLiteral("primaryButton"));
+        for (QPushButton* b : { m_import, m_reload, m_openDir, m_close }) b->setCursor(Qt::PointingHandCursor);
         buttons->addWidget(m_import);
         buttons->addWidget(m_reload);
         buttons->addWidget(m_openDir);
@@ -146,6 +269,14 @@ public:
             }
         });
         QObject::connect(m_import, &QPushButton::clicked, this, [this]() { importZip(); });
+        QObject::connect(m_fontCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            const QString sel = m_fontCombo->currentData().toString();
+            if (sel.isEmpty() || sel == ps::fontSelection()) return;
+            if (ps::setFontSelection(sel)) {
+                retranslate();
+                if (m_onChanged) m_onChanged();
+            }
+        });
         QObject::connect(m_reload, &QPushButton::clicked, this, [this]() {
             ps::refreshPlugins();
             retranslate();
@@ -164,16 +295,20 @@ public:
 private:
     void retranslate() {
         setWindowTitle(ps::tr(QString::fromUtf8("插件管理")));
+        m_title->setText(ps::tr(QString::fromUtf8("插件管理")));
         m_langTitle->setText(ps::tr(QString::fromUtf8("语言插件")));
         m_langHint->setText(ps::tr(QString::fromUtf8("选择界面语言。子程序在下次启动时使用所选语言。")));
         m_uiTitle->setText(ps::tr(QString::fromUtf8("UI 插件")));
-        m_uiHint->setText(ps::tr(QString::fromUtf8("选择界面主题。子程序在下次启动时使用所选主题。")));
+        m_uiHint->setText(ps::tr(QString::fromUtf8("选择界面主题。主题可自定义配色、渐变与字体；子程序在下次启动时使用所选主题。")));
+        m_fontTitle->setText(ps::tr(QString::fromUtf8("字体")));
+        m_fontHint->setText(ps::tr(QString::fromUtf8("字体跟随主题；主题未指定时使用系统默认字体。子程序在下次启动时使用所选字体。")));
         m_import->setText(ps::tr(QString::fromUtf8("导入插件 (.zip)...")));
         m_reload->setText(ps::tr(QString::fromUtf8("重新扫描")));
         m_openDir->setText(ps::tr(QString::fromUtf8("打开插件目录")));
         m_close->setText(ps::tr(QString::fromUtf8("关闭")));
-        m_hint->setText(ps::tr(QString::fromUtf8("插件包为 .zip，顶层必须包含 meta.json；语言文件放在 lang/，图片放在 images/。规范与示例见 plugins/README.md。")));
+        m_hint->setText(ps::tr(QString::fromUtf8("插件包为 .zip，顶层必须包含 meta.json；语言文件放在 lang/，UI 的 QSS 放在 ui/，图片放在 images/；配色、渐变与字体在 meta.json 的 ui 字段中定义。规范与示例见 plugins/README.md。")));
         populateLists();
+        populateFonts();
         refreshErrors();
     }
 
@@ -237,7 +372,50 @@ private:
         }
     }
 
+    void populateFonts() {
+        QSignalBlocker blocker(m_fontCombo);
+        m_fontCombo->clear();
+        auto addChoice = [&](const QString& label, const QString& value, const QString& tip) {
+            m_fontCombo->addItem(label, value);
+            const int i = m_fontCombo->count() - 1;
+            if (!tip.isEmpty()) m_fontCombo->setItemData(i, tip, Qt::ToolTipRole);
+        };
+        addChoice(ps::tr(QString::fromUtf8("跟随主题")), QStringLiteral("auto"),
+                  ps::tr(QString::fromUtf8("使用当前 UI 插件指定的字体；未指定时使用系统默认字体。")));
+        addChoice(ps::tr(QString::fromUtf8("系统默认")), QStringLiteral("system"),
+                  ps::tr(QString::fromUtf8("使用系统默认字体。")));
+        const QStringList theme = ps::themeFonts();
+        const QStringList installed = ps::selectableFontFamilies();
+        QStringList listed;
+        if (!theme.isEmpty()) {
+            m_fontCombo->insertSeparator(m_fontCombo->count());
+            for (const QString& fam : theme) {
+                if (listed.contains(fam)) continue;
+                listed.append(fam);
+                addChoice(fam, fam, ps::tr(QString::fromUtf8("主题推荐字体")));
+            }
+        }
+        if (!installed.isEmpty()) {
+            m_fontCombo->insertSeparator(m_fontCombo->count());
+            for (const QString& fam : installed) {
+                if (listed.contains(fam)) continue;
+                addChoice(fam, fam, QString());
+            }
+        }
+        const QString cur = ps::fontSelection();
+        int row = -1;
+        for (int i = 0; i < m_fontCombo->count(); ++i) {
+            if (m_fontCombo->itemData(i).toString() == cur) { row = i; break; }
+        }
+        if (row < 0 && cur != QStringLiteral("auto") && cur != QStringLiteral("system")) {
+            addChoice(cur, cur, ps::tr(QString::fromUtf8("当前字体")));
+            row = m_fontCombo->count() - 1;
+        }
+        m_fontCombo->setCurrentIndex(row < 0 ? 0 : row);
+    }
+
     QString pluginTooltip(const ps::PluginInfo& p) const {
+
         QStringList lines;
         if (!p.description.isEmpty()) lines << p.description;
         if (!p.author.isEmpty()) lines << (ps::tr(QString::fromUtf8("作者：")) + p.author);
@@ -277,6 +455,10 @@ private:
     QLabel* m_langHint = nullptr;
     QLabel* m_uiTitle = nullptr;
     QLabel* m_uiHint = nullptr;
+    QLabel* m_title = nullptr;
+    QLabel* m_fontTitle = nullptr;
+    QLabel* m_fontHint = nullptr;
+    QComboBox* m_fontCombo = nullptr;
     QLabel* m_errors = nullptr;
     QLabel* m_hint = nullptr;
     QListWidget* m_langList = nullptr;
@@ -290,15 +472,18 @@ private:
 class LauncherWindow : public QWidget {
 public:
     explicit LauncherWindow(QWidget* parent = nullptr) : QWidget(parent) {
-        setMinimumSize(780, 520);
-        resize(940, 580);
+        setObjectName(QStringLiteral("launcherRoot"));
+        setAttribute(Qt::WA_StyledBackground, true);
+        setMinimumSize(860, 540);
+        resize(1000, 580);
         auto* root = new QVBoxLayout(this);
-        root->setContentsMargins(28, 24, 28, 20);
-        root->setSpacing(14);
+        root->setContentsMargins(32, 26, 32, 22);
+        root->setSpacing(16);
 
         auto* header = new QHBoxLayout();
+        header->setSpacing(14);
         m_logo = new QLabel(this);
-        m_logo->setFixedSize(44, 44);
+        m_logo->setFixedSize(48, 48);
         m_logo->setAlignment(Qt::AlignCenter);
         header->addWidget(m_logo);
         auto* titles = new QVBoxLayout();
@@ -312,6 +497,7 @@ public:
         header->addLayout(titles);
         header->addStretch(1);
         m_pluginButton = new QPushButton(this);
+        m_pluginButton->setCursor(Qt::PointingHandCursor);
         header->addWidget(m_pluginButton);
         root->addLayout(header);
 
@@ -320,28 +506,52 @@ public:
         root->addWidget(m_section);
 
         auto* cardsLayout = new QHBoxLayout();
-        cardsLayout->setSpacing(16);
+        cardsLayout->setSpacing(18);
         for (const ProgramDef& def : programDefs()) {
             auto* card = new QFrame(this);
             card->setObjectName(QStringLiteral("programCard"));
-            card->setMinimumHeight(205);
-            card->setMaximumHeight(235);
+            card->setMinimumHeight(225);
+            card->setMaximumHeight(255);
             auto* cl = new QVBoxLayout(card);
-            cl->setContentsMargins(18, 16, 18, 14);
-            cl->setSpacing(8);
+            cl->setContentsMargins(20, 18, 20, 16);
+            cl->setSpacing(9);
             Card c;
             c.id = def.id;
             c.nameSource = def.name;
             c.descSource = def.desc;
+            auto* top = new QHBoxLayout();
+            top->setSpacing(14);
+            c.icon = new QLabel(card);
+            c.icon->setObjectName(QStringLiteral("programIcon"));
+            c.icon->setFixedSize(56, 56);
+            c.icon->setAlignment(Qt::AlignCenter);
+            c.icon->setPixmap(makeProgramIcon(def.id));
+            top->addWidget(c.icon);
+            auto* titles = new QVBoxLayout();
+            titles->setSpacing(3);
+            c.eyebrow = new QLabel(def.tag, card);
+            c.eyebrow->setObjectName(QStringLiteral("cardEyebrow"));
+            titles->addWidget(c.eyebrow);
             c.title = new QLabel(card);
             c.title->setObjectName(QStringLiteral("programTitle"));
             c.title->setWordWrap(true);
-            cl->addWidget(c.title);
+            titles->addWidget(c.title);
+            top->addLayout(titles, 1);
+            cl->addLayout(top);
             c.desc = new QLabel(card);
             c.desc->setObjectName(QStringLiteral("programDesc"));
             c.desc->setWordWrap(true);
             c.desc->setAlignment(Qt::AlignTop | Qt::AlignLeft);
             cl->addWidget(c.desc, 1);
+            auto* tagRow = new QHBoxLayout();
+            tagRow->setSpacing(6);
+            for (const QString& tag : def.tags) {
+                auto* chip = new QLabel(tag, card);
+                chip->setObjectName(QStringLiteral("tagChip"));
+                tagRow->addWidget(chip);
+            }
+            tagRow->addStretch(1);
+            cl->addLayout(tagRow);
             auto* row = new QHBoxLayout();
             c.status = new QLabel(card);
             c.status->setObjectName(QStringLiteral("programStatus"));
@@ -349,8 +559,14 @@ public:
             row->addStretch(1);
             c.button = new QPushButton(card);
             c.button->setObjectName(QStringLiteral("launchButton"));
+            c.button->setCursor(Qt::PointingHandCursor);
             row->addWidget(c.button);
             cl->addLayout(row);
+            auto* shadow = new QGraphicsDropShadowEffect(card);
+            shadow->setBlurRadius(30);
+            shadow->setOffset(0, 8);
+            shadow->setColor(QColor(0, 0, 0, 120));
+            card->setGraphicsEffect(shadow);
             cardsLayout->addWidget(card, 1);
             QObject::connect(c.button, &QPushButton::clicked, this, [this, id = c.id]() { launch(id); });
             m_cards.append(c);
@@ -382,6 +598,7 @@ public:
         for (Card& c : m_cards) {
             c.title->setText(ps::tr(c.nameSource));
             c.desc->setText(ps::tr(c.descSource));
+            c.icon->setPixmap(makeProgramIcon(c.id));
             c.button->setText(ps::tr(QString::fromUtf8("启动")));
         }
         refreshPrograms();
@@ -392,6 +609,7 @@ public:
             ? ps::tr(QString::fromUtf8("基础主题")) : activeUiName();
         QString info = ps::tr(QString::fromUtf8("语言：")) + lang
             + QStringLiteral("    ") + ps::tr(QString::fromUtf8("主题：")) + theme
+            + QStringLiteral("    ") + ps::tr(QString::fromUtf8("字体：")) + displayFontName()
             + QStringLiteral("    ") + ps::tr(QString::fromUtf8("插件：")) + QString::number(ps::plugins().size());
         if (!ps::pluginErrors().isEmpty())
             info += QStringLiteral("    ") + ps::tr(QString::fromUtf8("加载错误：")) + QString::number(ps::pluginErrors().size());
@@ -405,6 +623,8 @@ private:
         QString id;
         QString nameSource;
         QString descSource;
+        QLabel* icon = nullptr;
+        QLabel* eyebrow = nullptr;
         QLabel* title = nullptr;
         QLabel* desc = nullptr;
         QLabel* status = nullptr;
@@ -414,7 +634,10 @@ private:
     void refreshPrograms() {
         for (Card& c : m_cards) {
             const QString exe = ps::findProgramBinary(c.id);
-            c.status->setText(exe.isEmpty() ? ps::tr(QString::fromUtf8("未构建")) : ps::tr(QString::fromUtf8("已构建")));
+            c.status->setProperty("built", !exe.isEmpty());
+            c.status->setText((exe.isEmpty() ? QStringLiteral("○ ") : QStringLiteral("● "))
+                + ps::tr(exe.isEmpty() ? QString::fromUtf8("未构建") : QString::fromUtf8("已构建")));
+            repolish(c.status);
             c.status->setToolTip(exe.isEmpty()
                 ? ps::tr(QString::fromUtf8("未找到可执行文件。请在仓库根目录运行 ./build.sh 构建全部程序。")) : exe);
         }
@@ -483,6 +706,9 @@ void printList() {
     out << QString::fromUtf8("主题: ") << (theme.isEmpty() ? QString::fromUtf8("基础主题") : theme)
         << QStringLiteral(" [") << (ps::activeUiId().isEmpty() ? QStringLiteral("builtin") : ps::activeUiId())
         << QStringLiteral("]\n");
+    QString fontName = ps::effectiveFontFamily();
+    if (fontName.isEmpty() || fontName == ps::systemFontFamily()) fontName = QString::fromUtf8("系统默认");
+    out << QString::fromUtf8("字体: ") << fontName << QStringLiteral(" [") << ps::fontSelection() << QStringLiteral("]\n");
     out.flush();
 }
 

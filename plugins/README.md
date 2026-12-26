@@ -5,7 +5,7 @@
 | `type` | 作用 |
 |---|---|
 | `language` | 通过 `lang/` 下的 JSON 翻译文件替换界面文字 |
-| `ui` | 在基础主题之后追加 QSS 样式表，并可提供 logo / 图片 |
+| `ui` | 在基础主题之上自定义配色（含渐变）与字体，并可追加 QSS / logo / 图片 |
 
 插件可由主入口的「插件管理」窗口导入并启用；插件系统作用于主入口与两个 Qt 桌面子程序。
 Web 版保留原有 Web 界面，不加载 Qt 插件。
@@ -80,11 +80,15 @@ zip -r ../../dist/my-plugin.zip .    # 或使用 plugins/package.sh
 
 | 字段 | 必需 | 说明 |
 |---|---|---|
-| `stylesheet` | 否* | 相对插件根的 QSS 文件路径，必须位于 `ui/` 下 |
-| `logo` | 否* | 相对插件根的图片路径，必须位于图片目录下；用作主入口 logo 与窗口图标 |
+| `stylesheet` | 否 | 相对插件根的 QSS 文件路径，必须位于 `ui/` 下；在基础主题与配色之后追加 |
+| `logo` | 否 | 相对插件根的图片路径，必须位于图片目录下；用作主入口 logo 与窗口图标 |
 | `images_dir` | 否 | 图片目录名（插件根的单个目录名），默认 `images` |
+| `colors` | 否 | 覆盖基础主题的配色令牌；值须为合法 QSS 颜色（见「配色与渐变」） |
+| `gradients` | 否 | 按渐变组覆盖起止色，如 `{ "card": { "from": "#...", "to": "#..." } }` |
+| `font` | 否 | 主题默认字体族（字符串或 `{ "family": "..." }`）；缺省时使用系统默认字体 |
+| `fonts` | 否 | 字符串数组；字体选择器中的「主题推荐字体」 |
 
-\* `stylesheet` 与 `logo` 至少提供一个。
+`stylesheet`、`logo`、`colors`、`gradients`、`font` 至少提供一个（`fonts` 仅用于选择器推荐，单独提供不算）。
 
 ### 示例：语言插件（English）
 
@@ -113,15 +117,26 @@ zip -r ../../dist/my-plugin.zip .    # 或使用 plugins/package.sh
   "schema": "physics-simulator.plugin/1",
   "id": "aurora",
   "name": "Aurora Theme",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "ui",
-  "description": "Purple-cyan aurora theme with a custom logo and card artwork.",
+  "description": "Purple-cyan aurora theme with custom colors, gradients, font and logo.",
   "author": "physics-simulator",
   "license": "MIT",
   "ui": {
     "stylesheet": "ui/aurora.qss",
     "logo": "images/logo.png",
-    "images_dir": "images"
+    "images_dir": "images",
+    "colors": {
+      "bg": "#0b0a1c",
+      "text": "#e6dcff",
+      "accent": "#8b7cff"
+    },
+    "gradients": {
+      "card": { "from": "#1d1646", "to": "#0e0a24" },
+      "primary": { "from": "#7c6cff", "to": "#5a49c8" }
+    },
+    "font": "Noto Sans CJK SC",
+    "fonts": ["Noto Sans CJK SC", "Noto Serif CJK SC"]
   }
 }
 ```
@@ -164,10 +179,58 @@ zip -r ../../dist/my-plugin.zip .    # 或使用 plugins/package.sh
 
 ## UI 插件
 
-UI 插件在基础主题**之后**追加自己的 QSS，因此只需写要覆盖的规则。可用的应用级样式表作用于主入口、两个 Qt 子程序及其对话框；控件选择器包括：
+UI 插件的作用分为三层：**配色/渐变**、**字体**由 `meta.json` 的 `ui.colors` / `ui.gradients` / `ui.font` 声明；**QSS** 在基础主题与配色之后追加，用于更细的控件外观；**logo / 图片**用于品牌与装饰。三层都可省略（至少提供 `stylesheet`、`logo`、`colors`、`gradients`、`font` 之一）。
 
-`QWidget`、`QLabel`、`QPushButton`、`QSlider`、`QCheckBox`、`QListWidget`、`QLineEdit`、`QComboBox`、`QMenu`、`QToolTip`、`QDialog` 等；
-项目自定义的对象名有：`programCard`、`launchButton`、`launcherTitle`、`launcherSubtitle`、`programTitle`、`programSubtitle`、`programDesc`、`programStatus`、`footerInfo`、`dialogSectionTitle`、`dialogHint`、`pluginErrors`。
+### 配色与渐变
+
+基础主题的所有颜色都来自一组语义化令牌。UI 插件只需覆盖想改的令牌，其余沿用内置值。`ui.colors` 按令牌名覆盖，`ui.gradients` 按渐变组覆盖起止色。
+
+| 类别 | 令牌（默认值） |
+|---|---|
+| 窗口 | `windowFrom` `#0d1728`、`windowTo` `#070b13` |
+| 侧栏 | `panelFrom` `#0e182a`、`panelTo` `#090f1a` |
+| 卡片 | `cardFrom` `#15243e`、`cardTo` `#0c1526`；悬停 `cardHoverFrom` `#1b2e4d`、`cardHoverTo` `#0f1b30` |
+| 按钮 | `buttonFrom` `#1a2944`、`buttonTo` `#111c30`；悬停 `buttonHoverFrom` `#233a58`、`buttonHoverTo` `#172742` |
+| 主按钮 | `primaryFrom` `#3e80e6`、`primaryTo` `#2b5ab8`；悬停 `primaryHoverFrom` `#5b9cf5`、`primaryHoverTo` `#3671d4` |
+| 滑块 | `sliderFrom` `#3f7fe0`、`sliderTo` `#6cc6ff`；槽 `sliderGroove` `#22314d`；手柄 `sliderHandle` `#7ab6ff`、`sliderHandleHover` `#a5cdff` |
+| 基础 | `bg` `#0a1019`、`input` `#0b1422`、`border` `#1b2a44`、`borderStrong` `#2f4a76`、`borderHover` `#4f7cc4`、`text` `#cfd8ea`、`textBright` `#eef4ff`、`textDim` `#8ea3c4`、`textMuted` `#62769a` |
+| 强调 / 状态 | `accent` `#4d8dff`、`accentHover` `#74abff`、`accentPressed` `#3a73dd`、`accentText` `#ffffff`、`selection` `#1e3b68`、`selectionText` `#eaf2ff`、`success` `#6fdc9a`、`warning` `#ffcf6e`、`danger` `#ff8585` |
+| 其它 | `tooltip` `#101b2e`、`menu` `#101b2e`、`scrollHandle` `#2a4267`、`scrollHandleHover` `#3d6298`、`handle` `#243a5e`、`handleHover` `#3a5c92` |
+
+渐变组（`ui.gradients` 的键）与对应的起止令牌：
+
+| 渐变组 | 起止令牌 |
+|---|---|
+| `window` | `windowFrom` → `windowTo` |
+| `panel` | `panelFrom` → `panelTo` |
+| `card` | `cardFrom` → `cardTo` |
+| `cardHover` | `cardHoverFrom` → `cardHoverTo` |
+| `button` | `buttonFrom` → `buttonTo` |
+| `buttonHover` | `buttonHoverFrom` → `buttonHoverTo` |
+| `primary` | `primaryFrom` → `primaryTo` |
+| `primaryHover` | `primaryHoverFrom` → `primaryHoverTo` |
+| `slider` | `sliderFrom` → `sliderTo` |
+
+- `ui.colors` 的值必须是合法 QSS 颜色（如 `#rrggbb`、`#aarrggbb`、颜色名、`rgb()/rgba()/hsl()/hsla()`）；未知令牌或非法值会被忽略（沿用默认）。
+- `ui.gradients` 的每个组给出 `from` / `to` 色值；缺省的一项沿用默认值。只提供 `gradients` 不写 `colors` 也可以。
+- 配色令牌也适用于 QSS：基础主题与插件 QSS 里的 `@token@` 会被替换成当前配色值，例如 `QPushButton#primaryButton { border-color: @accent@; }`。内置图标还有 `@assetChevronDown@`、`@assetChevronUp@`、`@assetCheck@` 等路径令牌（一般无需使用）。
+- 当前所有渐变都由成对的起止令牌定义，插件可以分别修改每一端，从而改变渐变效果；如需多段渐变或特殊方向，可在 `ui.stylesheet` 里自行编写 `qlineargradient(...)`。
+- 完整示例见 `examples/ui-aurora/meta.json`。
+
+### 字体
+
+- 默认使用**系统默认字体**：内置基础主题不设置 `font-family`；`config.ini` 中 `[plugins] font` 缺省为 `auto`，当前主题未指定字体时即系统默认字体。
+- UI 插件可用 `ui.font` 指定主题默认字体族（字符串，或 `{ "family": "..." }`）；用 `ui.fonts` 提供字体选择器里的推荐字体列表。
+- 用户可在主入口「插件管理 → 字体」中选择「跟随主题」「系统默认」或任意已安装字体。选择会写入 `config.ini` 的 `[plugins] font=`（`auto` / `system` / 字体族名）；主入口立即生效，子程序下次启动生效。
+- 字体选择器列出 `QFontDatabase` 中支持拉丁文、简体中文或繁体中文的字体族。若所选/主题指定的字体族未安装，Qt 会回退到可用字体。
+- `ui.font` 未指定时，基础主题与未指定字体的 UI 插件都使用系统默认字体。
+
+### 追加 QSS 与图片
+
+`ui.stylesheet` 在基础主题（已完成配色令牌替换）之后追加，因此只需写要覆盖的规则。可用选择器包括：
+
+`QWidget`、`QLabel`、`QPushButton`、`QSlider`、`QCheckBox`、`QListWidget`、`QLineEdit`、`QComboBox`、`QSpinBox`、`QDoubleSpinBox`、`QMenu`、`QToolTip`、`QDialog`、`QSplitter`、`QScrollBar` 等；
+项目自定义对象名包括：`launcherRoot`、`programWindow`、`pluginDialog`、`sideScroll`、`sidePanel`、`programCard`、`programIcon`、`launchButton`、`primaryButton`、`chipButton`、`switchButton`、`launcherTitle`、`launcherSubtitle`、`panelTitle`、`sectionTitle`、`programTitle`、`programSubtitle`、`cardEyebrow`、`programDesc`、`programStatus`、`tagChip`、`valueLabel`、`hintLabel`、`statsLabel`、`legendLabel`、`fieldStrong`、`historyList`、`footerInfo`、`dialogTitle`、`dialogSectionTitle`、`dialogHint`、`pluginErrors`。
 
 QSS 中的图片路径支持两种写法：
 
@@ -176,16 +239,14 @@ QSS 中的图片路径支持两种写法：
 
 `ui.logo` 会显示在主入口标题左侧，并作为应用窗口图标；未提供 logo 时主入口不显示 logo。
 
-示例 `ui-aurora` 的 QSS 片段：
+示例 `examples/ui-aurora/ui/aurora.qss`（装饰部分）：
 
 ```css
 QFrame#programCard {
-    background-color:#12102c;
     background-image: url(images/card-glow.png);
     background-position: bottom right;
     background-repeat: no-repeat;
 }
-QPushButton#launchButton { background:#3a2c8a; border-color:#7c6cff; }
 ```
 
 ## 语言自动识别（内置行为）
@@ -206,6 +267,7 @@ QPushButton#launchButton { background:#3a2c8a; border-color:#7c6cff; }
 [plugins]
 language=auto            # auto | zh-hans | zh-hant | english | 其它已安装语言插件 id
 ui=aurora               # 空 = 基础主题；或 UI 插件 id
+font=auto               # auto（跟随主题）/ system（系统默认）/ 字体族名
 ```
 
 ## 示例与打包
@@ -215,7 +277,7 @@ ui=aurora               # 空 = 基础主题；或 UI 插件 id
 | `examples/language-zh-hans` | language | 简体中文（`zh-hans`） |
 | `examples/language-zh-hant` | language | 繁體中文（`zh-hant`） |
 | `examples/language-en` | language | English（`english`） |
-| `examples/ui-aurora` | ui | 紫青极光主题 + logo + 卡片背景图 |
+| `examples/ui-aurora` | ui | 紫青极光主题：配色、渐变、字体 + logo + 卡片背景图 |
 
 重新打包：
 
@@ -236,6 +298,7 @@ ls plugins/dist/
 
 - 「语言插件」列表第一项是「自动（系统语言）」，后面列出已安装语言包；选择后主入口立即切换；
 - 「UI 插件」可选择基础主题或任意 UI 插件；
+- 「字体」可选择「跟随主题」「系统默认」或任意已安装字体；主入口立即生效，子程序下次启动生效；
 - 点击「导入插件 (.zip)...」会校验包、复制到用户插件目录并加载；
 - 「重新扫描」会重新读取所有搜索目录；「打开插件目录」打开用户目录。
 
@@ -246,7 +309,7 @@ ls plugins/dist/
 - zip 顶层缺少 `meta.json`，或不是合法 JSON 对象；
 - `schema`、`id`、`type`、`version` 等必填字段不合规；
 - 语言文件不在 `lang/`、不存在或不是 JSON 对象；
-- UI 的 `stylesheet` 不在 `ui/`、`logo` 不在图片目录，或两者都没有；
+- UI 的 `stylesheet` 不在 `ui/`、`logo` 不在图片目录，或 `stylesheet`/`logo`/`colors`/`gradients`/`font` 都没有；
 - ZIP 损坏、CRC 失败、使用了不支持的压缩方式等。
 
 主入口 `--list` 也会打印插件错误。
@@ -255,5 +318,6 @@ ls plugins/dist/
 
 - 仅支持 `language` 与 `ui` 两类插件；
 - 一个插件包只有一个 `meta.json`，没有按子程序分别生效的逻辑（语言/UI 对所有 Qt 程序统一生效）；
-- 目前 UI 插件通过追加 QSS 工作，不支持注入自定义 C++ 控件或程序逻辑；
+- 目前 UI 插件可改配色、渐变、字体并追加 QSS，但仍不支持注入自定义 C++ 控件或程序逻辑；
+  UI 的渐变由成对的起止色令牌构成，多段/特殊方向渐变需在 `ui.stylesheet` 中自行编写；
 - Web 版本不加载插件。

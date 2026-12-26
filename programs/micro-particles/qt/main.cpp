@@ -19,6 +19,8 @@
 #include <QImage>
 #include <QFileDialog>
 #include <QSplitter>
+#include <QFrame>
+#include <QScrollArea>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QInputDialog>
@@ -1785,6 +1787,7 @@ static QSlider* mkSlider(QWidget* parent, int lo, int hi, int val, QGridLayout* 
   auto* v = new QLabel(parent);
   v->setMinimumWidth(56);
   v->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  v->setObjectName(QStringLiteral("valueLabel"));
   grid->addWidget(lab, row, 0);
   grid->addWidget(sl, row, 1);
   grid->addWidget(v, row, 2);
@@ -2101,6 +2104,7 @@ int main(int argc, char** argv) {
   QWidget win;
   g_win = &win;
   win.setWindowTitle("微观粒子模拟 · Qt + CUDA");
+  win.setObjectName(QStringLiteral("programWindow"));
   // 统一主题与插件样式在界面构建完成后由 ps::applyUnifiedUi() 应用。
   auto* root = new QHBoxLayout(&win);
   root->setContentsMargins(0, 0, 0, 0);
@@ -2108,23 +2112,22 @@ int main(int argc, char** argv) {
 
   // 功能5: QSplitter 使面板宽度可调 (拖动分隔条); 初始 g_panelWidth
   auto* splitter = new QSplitter(Qt::Horizontal, &win);
-  // 分割条加宽并显色: 全局 QWidget 样式会把 handle 涂成与背景同色 → 看不见/抓不住, 需显式覆盖
   splitter->setHandleWidth(6);
   splitter->setChildrenCollapsible(false);
-  splitter->setStyleSheet(
-      "QSplitter::handle { background:#243a5e; }"
-      "QSplitter::handle:hover { background:#3a5c92; }");
   auto* panel = new QWidget(splitter);
+  panel->setObjectName(QStringLiteral("sidePanel"));
   panel->setMinimumWidth(180);
   auto* pv = new QVBoxLayout(panel);
-  pv->setContentsMargins(14, 14, 14, 12);
+  pv->setContentsMargins(16, 16, 16, 14);
+  pv->setSpacing(8);
   dbg_phase("panel-layout");
   auto* title = new QLabel(ps::tr(QString::fromUtf8("微观粒子模拟")), panel);
-  title->setObjectName("programTitle");
+  title->setObjectName(QStringLiteral("panelTitle"));
   title->setWordWrap(true);
   pv->addWidget(title);
   auto* sub = new QLabel(ps::tr(QString::fromUtf8("Qt5 + OpenGL + CUDA · 电荷/洛伦兹/强/弱相互作用")), panel);
   sub->setObjectName("programSubtitle");
+  sub->setWordWrap(true);
   pv->addWidget(sub);
 
   // ---- 微观粒子: 视图/时间控制 ----
@@ -2198,6 +2201,7 @@ int main(int argc, char** argv) {
   // 切换到另一个子程序 (execv 替换当前进程; 无窗口/基准模式时禁用)
   auto* testRow = new QHBoxLayout();
   auto* bTest = new QPushButton(ps::tr(QString::fromUtf8("切换到 N体万有引力系统模拟")), panel);
+  bTest->setObjectName(QStringLiteral("switchButton"));
   if (g_nowindow || g_bench) {
     bTest->setEnabled(false);
   }
@@ -2239,7 +2243,7 @@ int main(int argc, char** argv) {
 
   // ---- 格点规范场 (SU(2) Wilson + Metropolis) ----
   auto* latTitle = new QLabel(ps::tr(QString::fromUtf8("格点规范场 (SU(2))")), panel);
-  latTitle->setStyleSheet("color:#8aa0c6; font-size:11px; border-top:1px solid #1b2a44; padding-top:6px;");
+  latTitle->setObjectName(QStringLiteral("sectionTitle"));
   pv->addWidget(latTitle);
   auto* cbLat = new QCheckBox(ps::tr(QString::fromUtf8("显示格点规范场 (Metropolis 更新)")), panel);
   cbLat->setChecked(g_latticeMode);
@@ -2292,7 +2296,6 @@ int main(int argc, char** argv) {
   // ---- 发射设置 (右键拖动发射) ----
   auto* fireRow = new QHBoxLayout();
   auto* labFire = new QLabel(ps::tr(QString::fromUtf8("发射")), panel);
-  labFire->setStyleSheet("color:#cfd8ea;");
   auto* combo = new QComboBox(panel);
   for (int i = 0; i < 8; i++) combo->addItem(QString::fromUtf8(g_spName[i]), g_fireIds[i]);
   combo->setCurrentIndex(0);
@@ -2326,13 +2329,13 @@ int main(int argc, char** argv) {
 
   // ---- 放置核/离子 (核子级) ----
   auto* nucTitle = new QLabel(ps::tr(QString::fromUtf8("放置核/离子")), panel);
-  nucTitle->setStyleSheet("color:#8aa0c6; font-size:11px; border-top:1px solid #1b2a44; padding-top:6px;");
+  nucTitle->setObjectName(QStringLiteral("sectionTitle"));
   pv->addWidget(nucTitle);
   auto* nrow1 = new QHBoxLayout();
   auto* labZ = new QLabel(ps::tr(QString::fromUtf8("元素 Z")), panel);
   auto* spZ = new QSpinBox(panel); spZ->setRange(1, 118); spZ->setValue(g_nucZ);
   auto* labSym = new QLabel(QString::fromUtf8(g_elemSym[g_nucZ - 1]), panel);
-  labSym->setStyleSheet("color:#e8eefc; font-weight:600;");
+  labSym->setObjectName(QStringLiteral("fieldStrong"));
   nrow1->addWidget(labZ); nrow1->addWidget(spZ); nrow1->addWidget(labSym, 1);
   pv->addLayout(nrow1);
   auto* nrow2 = new QHBoxLayout();
@@ -2449,7 +2452,7 @@ int main(int argc, char** argv) {
       "<span style='color:#4dfff2'>●电子 e⁻</span> <span style='color:#ffe64d'>●正电子 e⁺</span><br>"
       "<span style='color:#ffffff'>●光子 γ</span> <span style='color:#59ff73'>●胶子 g</span> "
       "<span style='color:#bf99ff'>●中微子 ν</span>")));
-  legend->setStyleSheet("font-size:11px; border-top:1px solid #1b2a44; padding-top:6px; color:#9fb2d4;");
+  legend->setObjectName(QStringLiteral("legendLabel"));
   legend->setWordWrap(true);
   pv->addWidget(legend);
 
@@ -2457,24 +2460,20 @@ int main(int argc, char** argv) {
 
   dbg_phase("stats-label");
   g_stats = new QLabel(panel);
-  g_stats->setStyleSheet("color:#7f92b5; border-top:1px solid #1b2a44; padding-top:8px;");
+  g_stats->setObjectName(QStringLiteral("statsLabel"));
   pv->addWidget(g_stats);
   pv->addStretch(1);
   auto* hint = new QLabel(ps::tr(QString::fromUtf8("左键拖动=旋转视角 · WASD=平移 · 空格/Ctrl=升降 · [ ]=升降放置平面 · 右键拖动=发射")), panel);
-  hint->setStyleSheet("color:#53637f; font-size:11px;");
+  hint->setObjectName(QStringLiteral("hintLabel"));
   hint->setWordWrap(true);
   pv->addWidget(hint);
 
   // 功能4: 保存历史列表 (左侧底部)。按最近保存排序; 双击打开存档, 右键重命名/移除。
   auto* histTitle = new QLabel(ps::tr(QString::fromUtf8("保存历史")), panel);
-  histTitle->setStyleSheet("color:#8aa0c6; font-size:11px; border-top:1px solid #1b2a44; padding-top:6px;");
+  histTitle->setObjectName(QStringLiteral("sectionTitle"));
   pv->addWidget(histTitle);
   g_histList = new QListWidget(panel);
-  g_histList->setStyleSheet(
-      "QListWidget { background:#0f1726; color:#9fb2d4; font-size:11px;"
-      "  border:1px solid #1b2a44; border-radius:4px; }"
-      "QListWidget::item { padding:3px 4px; }"
-      "QListWidget::item:selected { background:#1d3355; color:#dbe6fb; }");
+  g_histList->setObjectName(QStringLiteral("historyList"));
   g_histList->setMaximumHeight(150);
   g_histList->setWordWrap(true);
   g_histList->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -2532,7 +2531,14 @@ int main(int argc, char** argv) {
   });
 
   // 功能5: splitter 组装 (面板 | 视图), 初始宽度 g_panelWidth
-  splitter->addWidget(panel);
+  auto* scroll = new QScrollArea(splitter);
+  scroll->setObjectName(QStringLiteral("sideScroll"));
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  scroll->setMinimumWidth(240);
+  scroll->setWidget(panel);
+  splitter->addWidget(scroll);
   sim::set_preview_exact(g_prevexact);
   auto* view = new GLView(&P, &win);
   g_view = view;

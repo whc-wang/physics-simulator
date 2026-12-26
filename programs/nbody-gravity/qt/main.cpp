@@ -19,6 +19,8 @@
 #include <QImage>
 #include <QFileDialog>
 #include <QSplitter>
+#include <QFrame>
+#include <QScrollArea>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QInputDialog>
@@ -1095,6 +1097,7 @@ static QSlider* mkSlider(QWidget* parent, int lo, int hi, int val, QGridLayout* 
   auto* v = new QLabel(parent);
   v->setMinimumWidth(56);
   v->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  v->setObjectName(QStringLiteral("valueLabel"));
   grid->addWidget(lab, row, 0);
   grid->addWidget(sl, row, 1);
   grid->addWidget(v, row, 2);
@@ -1397,6 +1400,7 @@ int main(int argc, char** argv) {
   QWidget win;
   g_win = &win;
   win.setWindowTitle("N体万有引力系统模拟 · Qt + CUDA");
+  win.setObjectName(QStringLiteral("programWindow"));
   // 统一主题与插件样式在界面构建完成后由 ps::applyUnifiedUi() 应用。
   auto* root = new QHBoxLayout(&win);
   root->setContentsMargins(0, 0, 0, 0);
@@ -1404,23 +1408,22 @@ int main(int argc, char** argv) {
 
   // 功能5: QSplitter 使面板宽度可调 (拖动分隔条); 初始 g_panelWidth
   auto* splitter = new QSplitter(Qt::Horizontal, &win);
-  // 分割条加宽并显色: 全局 QWidget 样式会把 handle 涂成与背景同色 → 看不见/抓不住, 需显式覆盖
   splitter->setHandleWidth(6);
   splitter->setChildrenCollapsible(false);
-  splitter->setStyleSheet(
-      "QSplitter::handle { background:#243a5e; }"
-      "QSplitter::handle:hover { background:#3a5c92; }");
   auto* panel = new QWidget(splitter);
+  panel->setObjectName(QStringLiteral("sidePanel"));
   panel->setMinimumWidth(180);
   auto* pv = new QVBoxLayout(panel);
-  pv->setContentsMargins(14, 14, 14, 12);
+  pv->setContentsMargins(16, 16, 16, 14);
+  pv->setSpacing(8);
   dbg_phase("panel-layout");
   auto* title = new QLabel(ps::tr(QString::fromUtf8("N体万有引力系统模拟")), panel);
-  title->setObjectName("programTitle");
+  title->setObjectName(QStringLiteral("panelTitle"));
   title->setWordWrap(true);
   pv->addWidget(title);
   auto* sub = new QLabel(ps::tr(QString::fromUtf8("Qt5 + OpenGL + CUDA · N 体引力")), panel);
   sub->setObjectName("programSubtitle");
+  sub->setWordWrap(true);
   pv->addWidget(sub);
 
   auto* grid = new QGridLayout();
@@ -1510,6 +1513,7 @@ int main(int argc, char** argv) {
   // 切换到另一个子程序 (execv 替换当前进程; 无窗口/基准模式时禁用)
   auto* testRow = new QHBoxLayout();
   auto* bTest = new QPushButton(ps::tr(QString::fromUtf8("切换到微观粒子模拟")), panel);
+  bTest->setObjectName(QStringLiteral("switchButton"));
   if (g_nowindow || g_bench) {
     bTest->setEnabled(false);
   }
@@ -1555,14 +1559,13 @@ int main(int argc, char** argv) {
   dbg_phase("density-slider");
   auto* rowRho = new QHBoxLayout();
   auto* labRho = new QLabel(ps::tr(QString::fromUtf8("粒子密度")), panel);
-  labRho->setStyleSheet("color:#cfd8ea;");
   auto* sRho = new QSlider(Qt::Horizontal, panel);
   sRho->setRange(0, 100);
   sRho->setValue(rhoToSlider(g_rho));
   auto* vRho = new QLabel(panel);
   vRho->setMinimumWidth(56);
   vRho->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  vRho->setStyleSheet("color:#7f92b5;");
+  vRho->setObjectName(QStringLiteral("valueLabel"));
   rowRho->addWidget(labRho); rowRho->addWidget(sRho, 1); rowRho->addWidget(vRho);
   pv->addLayout(rowRho);
   QObject::connect(sRho, &QSlider::valueChanged, [&](int v) {
@@ -1578,14 +1581,13 @@ int main(int argc, char** argv) {
   // 星云预设粒子数: 1e3~1e6 对数滑块; 改动时若当前正显示星云则即时刷新
   auto* rowNeb = new QHBoxLayout();
   auto* labNeb = new QLabel(ps::tr(QString::fromUtf8("星云粒子数")), panel);
-  labNeb->setStyleSheet("color:#cfd8ea;");
   auto* sNeb = new QSlider(Qt::Horizontal, panel);
   sNeb->setRange(0, 100);
   sNeb->setValue(nebulaNToSlider(g_nebulaN));
   auto* vNeb = new QLabel(panel);
   vNeb->setMinimumWidth(56);
   vNeb->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  vNeb->setStyleSheet("color:#7f92b5;");
+  vNeb->setObjectName(QStringLiteral("valueLabel"));
   rowNeb->addWidget(labNeb); rowNeb->addWidget(sNeb, 1); rowNeb->addWidget(vNeb);
   pv->addLayout(rowNeb);
   auto syncNebLabel = [&]() { vNeb->setText(QString::number((int)g_nebulaN)); };
@@ -1599,14 +1601,13 @@ int main(int argc, char** argv) {
   // 宇宙预设粒子数 (独立滑块, 同对数映射; 与星云分开, 因为两者是不同模拟)
   auto* rowUniv = new QHBoxLayout();
   auto* labUniv = new QLabel(ps::tr(QString::fromUtf8("宇宙粒子数")), panel);
-  labUniv->setStyleSheet("color:#cfd8ea;");
   auto* sUniv = new QSlider(Qt::Horizontal, panel);
   sUniv->setRange(0, 100);
   sUniv->setValue(nebulaNToSlider(g_universeN));
   auto* vUniv = new QLabel(panel);
   vUniv->setMinimumWidth(56);
   vUniv->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  vUniv->setStyleSheet("color:#7f92b5;");
+  vUniv->setObjectName(QStringLiteral("valueLabel"));
   rowUniv->addWidget(labUniv); rowUniv->addWidget(sUniv, 1); rowUniv->addWidget(vUniv);
   pv->addLayout(rowUniv);
   auto syncUnivLabel = [&]() { vUniv->setText(QString::number((int)g_universeN)); };
@@ -1632,7 +1633,7 @@ int main(int argc, char** argv) {
   auto* vVmCnt = new QLabel(panel);
   vVmCnt->setMinimumWidth(48);
   vVmCnt->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  vVmCnt->setStyleSheet("color:#7f92b5;");
+  vVmCnt->setObjectName(QStringLiteral("valueLabel"));
   rowVm->addWidget(sVmCnt, 1); rowVm->addWidget(vVmCnt);
   pv->addLayout(rowVm);
   auto syncVmCnt = [&]() { vVmCnt->setText(QString::number((int)g_cloudCount)); };
@@ -1649,7 +1650,7 @@ int main(int argc, char** argv) {
   auto* vVmM = new QLabel(panel);
   vVmM->setMinimumWidth(48);
   vVmM->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  vVmM->setStyleSheet("color:#7f92b5;");
+  vVmM->setObjectName(QStringLiteral("valueLabel"));
   rowVm2->addWidget(sVmM, 1); rowVm2->addWidget(vVmM);
   pv->addLayout(rowVm2);
   auto syncVmM = [&]() { vVmM->setText(QString::number(g_cloudMass, 'g', 3)); };
@@ -1666,7 +1667,7 @@ int main(int argc, char** argv) {
   auto* vVmR = new QLabel(panel);
   vVmR->setMinimumWidth(48);
   vVmR->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  vVmR->setStyleSheet("color:#7f92b5;");
+  vVmR->setObjectName(QStringLiteral("valueLabel"));
   rowVm3->addWidget(sVmR, 1); rowVm3->addWidget(vVmR);
   pv->addLayout(rowVm3);
   auto syncVmR = [&]() { vVmR->setText(QString::number(g_cloudDensity, 'g', 3)); };
@@ -1734,6 +1735,7 @@ int main(int argc, char** argv) {
   const char* names[5] = {"双星", "八字三体", "星团", "星云", "宇宙"};
   for (int i = 0; i < 5; i++) {
     auto* b = new QPushButton(QString::fromUtf8(names[i]), panel);
+    b->setObjectName(QStringLiteral("chipButton"));
     presets->addWidget(b, i / 3, i % 3);
     QObject::connect(b, &QPushButton::clicked, [&, i]() {
       if (g_view) g_view->applyPreset(i);
@@ -1744,24 +1746,20 @@ int main(int argc, char** argv) {
 
   dbg_phase("stats-label");
   g_stats = new QLabel(panel);
-  g_stats->setStyleSheet("color:#7f92b5; border-top:1px solid #1b2a44; padding-top:8px;");
+  g_stats->setObjectName(QStringLiteral("statsLabel"));
   pv->addWidget(g_stats);
   pv->addStretch(1);
   auto* hint = new QLabel(ps::tr(QString::fromUtf8("左键拖动=移动视野 · 右键拖动=发射/粒子团(勾选后) · Shift+左键=撒星云 · 滚轮=缩放")), panel);
-  hint->setStyleSheet("color:#53637f; font-size:11px;");
+  hint->setObjectName(QStringLiteral("hintLabel"));
   hint->setWordWrap(true);
   pv->addWidget(hint);
 
   // 功能4: 保存历史列表 (左侧底部)。按最近保存排序; 双击打开存档, 右键重命名/移除。
   auto* histTitle = new QLabel(ps::tr(QString::fromUtf8("保存历史")), panel);
-  histTitle->setStyleSheet("color:#8aa0c6; font-size:11px; border-top:1px solid #1b2a44; padding-top:6px;");
+  histTitle->setObjectName(QStringLiteral("sectionTitle"));
   pv->addWidget(histTitle);
   g_histList = new QListWidget(panel);
-  g_histList->setStyleSheet(
-      "QListWidget { background:#0f1726; color:#9fb2d4; font-size:11px;"
-      "  border:1px solid #1b2a44; border-radius:4px; }"
-      "QListWidget::item { padding:3px 4px; }"
-      "QListWidget::item:selected { background:#1d3355; color:#dbe6fb; }");
+  g_histList->setObjectName(QStringLiteral("historyList"));
   g_histList->setMaximumHeight(150);
   g_histList->setWordWrap(true);
   g_histList->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -1819,7 +1817,14 @@ int main(int argc, char** argv) {
   });
 
   // 功能5: splitter 组装 (面板 | 视图), 初始宽度 g_panelWidth
-  splitter->addWidget(panel);
+  auto* scroll = new QScrollArea(splitter);
+  scroll->setObjectName(QStringLiteral("sideScroll"));
+  scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  scroll->setMinimumWidth(240);
+  scroll->setWidget(panel);
+  splitter->addWidget(scroll);
   sim::set_preview_exact(g_prevexact);
   auto* view = new GLView(&P, &win);
   g_view = view;

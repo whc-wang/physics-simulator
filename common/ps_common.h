@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QApplication>
+#include <QHash>
 #include <QPixmap>
 #include <QString>
 #include <QStringList>
@@ -29,6 +30,9 @@ struct PluginInfo {
     QString stylesheet;    // UI 插件: 相对插件根目录的 QSS 路径
     QString logo;          // UI 插件: 相对插件根目录的 logo 路径 (images/)
     QString imagesDir;     // UI 插件: 图片目录 (默认 images)
+    QHash<QString, QString> colors;  // UI 插件: 配色令牌覆盖 (含渐变 stop)
+    QString fontFamily;    // UI 插件: 默认字体族 (空 = 系统默认字体)
+    QStringList fonts;     // UI 插件: 推荐字体族 (字体选择器用)
     QString error;
     bool valid = false;
 
@@ -43,6 +47,23 @@ QString appVersion();
 // 统一基础主题 + 当前启用的 UI 插件样式 (按插件顺序覆盖基础主题)。
 QString baseStyleSheet();
 QString combinedStyleSheet();
+
+// 主题配色令牌 (由 UI 插件 meta.json 的 ui.colors / ui.gradients 覆盖)。
+// 令牌名如 text / accent / cardFrom / cardTo ... 见 plugins/README.md。
+QHash<QString, QString> defaultPalette();
+QHash<QString, QString> activePalette();
+QString paletteValue(const QString& key);
+// 把 CSS 片段里的 @token@ 替换为当前配色值 (供程序内联样式使用)。
+QString themed(const QString& css);
+
+// 字体: "auto" (跟随主题) / "system" (系统默认) / 字体族名。
+// 默认 auto; 主题未指定字体时即系统默认字体。
+QString fontSelection();
+bool setFontSelection(const QString& selection);
+QString systemFontFamily();
+QString effectiveFontFamily();
+QStringList themeFonts();
+QStringList selectableFontFamilies();
 
 // 语言插件翻译: source 为程序内置中文原文, 找不到时报原样返回。
 QString tr(const QString& source);

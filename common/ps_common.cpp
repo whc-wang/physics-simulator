@@ -2,15 +2,20 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QGroupBox>
 #include <QHash>
 #include <QIcon>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -19,6 +24,8 @@
 #include <QLocale>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPainter>
+#include <QPen>
 #include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
@@ -37,6 +44,8 @@ struct PsState {
     QString activeLanguage;
     QString languageSetting = QStringLiteral("auto");
     QString activeUi;
+    QString fontSetting = QStringLiteral("auto");   // auto / system / 字体族
+    QString systemFontFamily;                       // 启动时记录的系统默认字体族
 };
 
 PsState g;
@@ -275,6 +284,181 @@ bool extractZip(const QString& zipPath, const QString& destDir, QString* err) {
     }
     return true;
 }
+// ---- 主题配色令牌 / 渐变 / 字体 ----
+
+struct GradientGroup { const char* name; const char* from; const char* to; };
+static const GradientGroup kGradientGroups[] = {
+    { "window",      "windowFrom",      "windowTo" },
+    { "panel",       "panelFrom",       "panelTo" },
+    { "card",        "cardFrom",        "cardTo" },
+    { "cardHover",   "cardHoverFrom",   "cardHoverTo" },
+    { "button",      "buttonFrom",      "buttonTo" },
+    { "buttonHover", "buttonHoverFrom", "buttonHoverTo" },
+    { "primary",     "primaryFrom",     "primaryTo" },
+    { "primaryHover","primaryHoverFrom","primaryHoverTo" },
+    { "slider",      "sliderFrom",      "sliderTo" },
+};
+
+const QHash<QString, QString>& paletteDefaults() {
+    static const QHash<QString, QString> d = {
+        // 渐变起止色 (窗口 / 侧栏 / 卡片 / 按钮 / 主按钮 / 滑块)
+        { QStringLiteral("windowFrom"), QStringLiteral("#0d1728") },
+        { QStringLiteral("windowTo"), QStringLiteral("#070b13") },
+        { QStringLiteral("panelFrom"), QStringLiteral("#0e182a") },
+        { QStringLiteral("panelTo"), QStringLiteral("#090f1a") },
+        { QStringLiteral("cardFrom"), QStringLiteral("#15243e") },
+        { QStringLiteral("cardTo"), QStringLiteral("#0c1526") },
+        { QStringLiteral("cardHoverFrom"), QStringLiteral("#1b2e4d") },
+        { QStringLiteral("cardHoverTo"), QStringLiteral("#0f1b30") },
+        { QStringLiteral("buttonFrom"), QStringLiteral("#1a2944") },
+        { QStringLiteral("buttonTo"), QStringLiteral("#111c30") },
+        { QStringLiteral("buttonHoverFrom"), QStringLiteral("#233a58") },
+        { QStringLiteral("buttonHoverTo"), QStringLiteral("#172742") },
+        { QStringLiteral("primaryFrom"), QStringLiteral("#3e80e6") },
+        { QStringLiteral("primaryTo"), QStringLiteral("#2b5ab8") },
+        { QStringLiteral("primaryHoverFrom"), QStringLiteral("#5b9cf5") },
+        { QStringLiteral("primaryHoverTo"), QStringLiteral("#3671d4") },
+        { QStringLiteral("sliderFrom"), QStringLiteral("#3f7fe0") },
+        { QStringLiteral("sliderTo"), QStringLiteral("#6cc6ff") },
+        // 纯色
+        { QStringLiteral("bg"), QStringLiteral("#0a1019") },
+        { QStringLiteral("input"), QStringLiteral("#0b1422") },
+        { QStringLiteral("border"), QStringLiteral("#1b2a44") },
+        { QStringLiteral("borderStrong"), QStringLiteral("#2f4a76") },
+        { QStringLiteral("borderHover"), QStringLiteral("#4f7cc4") },
+        { QStringLiteral("text"), QStringLiteral("#cfd8ea") },
+        { QStringLiteral("textBright"), QStringLiteral("#eef4ff") },
+        { QStringLiteral("textDim"), QStringLiteral("#8ea3c4") },
+        { QStringLiteral("textMuted"), QStringLiteral("#62769a") },
+        { QStringLiteral("accent"), QStringLiteral("#4d8dff") },
+        { QStringLiteral("accentHover"), QStringLiteral("#74abff") },
+        { QStringLiteral("accentPressed"), QStringLiteral("#3a73dd") },
+        { QStringLiteral("accentText"), QStringLiteral("#ffffff") },
+        { QStringLiteral("selection"), QStringLiteral("#1e3b68") },
+        { QStringLiteral("selectionText"), QStringLiteral("#eaf2ff") },
+        { QStringLiteral("tooltip"), QStringLiteral("#101b2e") },
+        { QStringLiteral("menu"), QStringLiteral("#101b2e") },
+        { QStringLiteral("danger"), QStringLiteral("#ff8585") },
+        { QStringLiteral("success"), QStringLiteral("#6fdc9a") },
+        { QStringLiteral("warning"), QStringLiteral("#ffcf6e") },
+        { QStringLiteral("scrollHandle"), QStringLiteral("#2a4267") },
+        { QStringLiteral("scrollHandleHover"), QStringLiteral("#3d6298") },
+        { QStringLiteral("sliderGroove"), QStringLiteral("#22314d") },
+        { QStringLiteral("sliderHandle"), QStringLiteral("#7ab6ff") },
+        { QStringLiteral("sliderHandleHover"), QStringLiteral("#a5cdff") },
+        { QStringLiteral("handle"), QStringLiteral("#243a5e") },
+        { QStringLiteral("handleHover"), QStringLiteral("#3a5c92") },
+    };
+    return d;
+}
+
+bool isValidCssColor(const QString& v) {
+    if (v.isEmpty() || v.size() > 64) return false;
+    if (v.contains(';') || v.contains('{') || v.contains('}') || v.contains('\n')) return false;
+    if (QColor(v).isValid()) return true;
+    static const QRegularExpression fn(QStringLiteral("^(rgba?|hsla?)\\([^()]*\\)$"), QRegularExpression::CaseInsensitiveOption);
+    return fn.match(v).hasMatch();
+}
+
+QString themeAssetDir() {
+    QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    if (cache.isEmpty()) cache = QDir::homePath() + QStringLiteral("/.cache");
+    return cache + QStringLiteral("/physics-simulator/theme");
+}
+
+QString qssPathValue(const QString& path) {
+    QString p = path;
+    p.replace('\\', QStringLiteral("\\\\"));
+    p.replace('"', QStringLiteral("\\\""));
+    return p;
+}
+
+void ensureThemeAssets(const QHash<QString, QString>& pal, QHash<QString, QString>* tokens) {
+    const QColor stroke(pal.value(QStringLiteral("textDim"), QStringLiteral("#8ea3c4")));
+    const QColor check(pal.value(QStringLiteral("accentText"), QStringLiteral("#ffffff")));
+    const QString hash = QCryptographicHash::hash((stroke.name() + check.name()).toUtf8(),
+        QCryptographicHash::Sha1).toHex().left(10);
+    const QString dir = themeAssetDir();
+    QDir().mkpath(dir);
+    const QString downPath = dir + QStringLiteral("/chevron-down-") + hash + QStringLiteral(".png");
+    const QString upPath = dir + QStringLiteral("/chevron-up-") + hash + QStringLiteral(".png");
+    const QString checkPath = dir + QStringLiteral("/check-") + hash + QStringLiteral(".png");
+    auto paintChevron = [&](const QString& path, bool up) {
+        if (QFileInfo::exists(path)) return;
+        QImage img(12, 12, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        QPen pen(stroke);
+        pen.setWidthF(1.8);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        p.setPen(pen);
+        if (up) {
+            p.drawLine(QPointF(2.5, 7.5), QPointF(6.0, 4.0));
+            p.drawLine(QPointF(6.0, 4.0), QPointF(9.5, 7.5));
+        } else {
+            p.drawLine(QPointF(2.5, 4.5), QPointF(6.0, 8.0));
+            p.drawLine(QPointF(6.0, 8.0), QPointF(9.5, 4.5));
+        }
+        p.end();
+        img.save(path);
+    };
+    paintChevron(downPath, false);
+    paintChevron(upPath, true);
+    if (!QFileInfo::exists(checkPath)) {
+        QImage img(14, 14, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        QPen pen(check);
+        pen.setWidthF(2.0);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        p.setPen(pen);
+        p.drawLine(QPointF(2.8, 7.2), QPointF(5.8, 10.2));
+        p.drawLine(QPointF(5.8, 10.2), QPointF(11.4, 3.8));
+        p.end();
+        img.save(checkPath);
+    }
+    if (tokens) {
+        tokens->insert(QStringLiteral("assetChevronDown"), qssPathValue(downPath));
+        tokens->insert(QStringLiteral("assetChevronUp"), qssPathValue(upPath));
+        tokens->insert(QStringLiteral("assetCheck"), qssPathValue(checkPath));
+        tokens->insert(QStringLiteral("assetDir"), qssPathValue(dir));
+    }
+}
+
+// 把 @token@ 替换为配色值 / 资源路径; 未知令牌保持原样。
+QString substituteThemeTokens(const QString& css, const QHash<QString, QString>& palette, const QString& fontRule) {
+    QHash<QString, QString> tokens = palette;
+    ensureThemeAssets(palette, &tokens);
+    tokens.insert(QStringLiteral("fontRule"), fontRule);
+    static const QRegularExpression re(QStringLiteral("@([A-Za-z][A-Za-z0-9_]*)@"));
+    QString out;
+    out.reserve(css.size() + 128);
+    int last = 0;
+    auto it = re.globalMatch(css);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        out += css.mid(last, m.capturedStart() - last);
+        const auto found = tokens.constFind(m.captured(1));
+        out += found != tokens.constEnd() ? found.value() : m.captured(0);
+        last = m.capturedEnd();
+    }
+    out += css.mid(last);
+    return out;
+}
+
+QString qssFontFamilyRule() {
+    const QString fam = ps::effectiveFontFamily();
+    if (fam.isEmpty() || fam == ps::systemFontFamily()) return QString();
+    QString f = fam;
+    f.replace('\\', QStringLiteral("\\\\"));
+    f.replace('"', QStringLiteral("\\\""));
+    return QStringLiteral("font-family: \"%1\";").arg(f);
+}
+
 // ---- meta.json 解析与校验 ----
 
 bool parsePluginDir(const QString& rootDir, const QString& sourcePath, ps::PluginInfo* out, QString* err) {
@@ -347,10 +531,6 @@ bool parsePluginDir(const QString& rootDir, const QString& sourcePath, ps::Plugi
         }
         out->stylesheet = jsonString(ui, "stylesheet").trimmed();
         out->logo = jsonString(ui, "logo").trimmed();
-        if (out->stylesheet.isEmpty() && out->logo.isEmpty()) {
-            if (err) *err = QStringLiteral("ui 插件至少需要 stylesheet 或 logo 之一");
-            return false;
-        }
         if (!out->stylesheet.isEmpty()) {
             if (!isSafeRelativePath(out->stylesheet) || !out->stylesheet.startsWith("ui/")) {
                 if (err) *err = QStringLiteral("ui.stylesheet 必须位于 ui/ 目录") + QStringLiteral(": ") + out->stylesheet;
@@ -370,6 +550,39 @@ bool parsePluginDir(const QString& rootDir, const QString& sourcePath, ps::Plugi
                 if (err) *err = QStringLiteral("ui.logo 文件不存在: ") + out->logo;
                 return false;
             }
+        }
+        // 配色覆盖: ui.colors 按令牌名覆盖基础主题; ui.gradients 按渐变组名覆盖起止色。
+        const QJsonObject colors = ui.value("colors").toObject();
+        for (auto it = colors.constBegin(); it != colors.constEnd(); ++it) {
+            if (!it.value().isString()) continue;
+            const QString key = it.key().trimmed();
+            const QString value = it.value().toString().trimmed();
+            if (!paletteDefaults().contains(key) || !isValidCssColor(value)) continue;
+            out->colors.insert(key, value);
+        }
+        const QJsonObject gradients = ui.value("gradients").toObject();
+        for (const GradientGroup& gg : kGradientGroups) {
+            const QJsonValue gv = gradients.value(QString::fromLatin1(gg.name));
+            if (!gv.isObject()) continue;
+            const QJsonObject go = gv.toObject();
+            const QString from = jsonString(go, "from").trimmed();
+            const QString to = jsonString(go, "to").trimmed();
+            if (isValidCssColor(from)) out->colors.insert(QString::fromLatin1(gg.from), from);
+            if (isValidCssColor(to)) out->colors.insert(QString::fromLatin1(gg.to), to);
+        }
+        // 字体: ui.font (字符串或 {family}) 为默认字体; ui.fonts 为字体选择器推荐列表。
+        const QJsonValue fontVal = ui.value("font");
+        if (fontVal.isString()) out->fontFamily = fontVal.toString().trimmed();
+        else if (fontVal.isObject()) out->fontFamily = jsonString(fontVal.toObject(), "family").trimmed();
+        for (const QJsonValue& fv : ui.value("fonts").toArray()) {
+            if (!fv.isString()) continue;
+            const QString fam = fv.toString().trimmed();
+            if (!fam.isEmpty() && !out->fonts.contains(fam)) out->fonts.append(fam);
+        }
+        if (!out->fontFamily.isEmpty() && !out->fonts.contains(out->fontFamily)) out->fonts.prepend(out->fontFamily);
+        if (out->stylesheet.isEmpty() && out->logo.isEmpty() && out->colors.isEmpty() && out->fontFamily.isEmpty()) {
+            if (err) *err = QStringLiteral("ui 插件至少需要 stylesheet、logo、colors、gradients 或 font 之一");
+            return false;
         }
     }
     out->valid = true;
@@ -491,63 +704,356 @@ void ps::initialize(QApplication* app) {
     g.languageSetting = st.value(QStringLiteral("plugins/language"), QStringLiteral("auto")).toString();
     if (g.languageSetting.isEmpty()) g.languageSetting = QStringLiteral("auto");
     g.activeUi = st.value(QStringLiteral("plugins/ui")).toString();
+    g.fontSetting = st.value(QStringLiteral("plugins/font"), QStringLiteral("auto")).toString().trimmed();
+    if (g.fontSetting.isEmpty()) g.fontSetting = QStringLiteral("auto");
+    g.systemFontFamily = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
     refreshPlugins();
 }
 
+QHash<QString, QString> ps::defaultPalette() {
+    return paletteDefaults();
+}
+
+QHash<QString, QString> ps::activePalette() {
+    QHash<QString, QString> palette = paletteDefaults();
+    if (const ps::PluginInfo* p = findPlugin(g.activeUi, QStringLiteral("ui"))) {
+        for (auto it = p->colors.constBegin(); it != p->colors.constEnd(); ++it) palette.insert(it.key(), it.value());
+    }
+    return palette;
+}
+
+QString ps::paletteValue(const QString& key) {
+    return activePalette().value(key);
+}
+
+QString ps::themed(const QString& css) {
+    return substituteThemeTokens(css, activePalette(), QString());
+}
+
+QString ps::fontSelection() {
+    return g.fontSetting.isEmpty() ? QStringLiteral("auto") : g.fontSetting;
+}
+
+bool ps::setFontSelection(const QString& selection) {
+    const QString sel = selection.trimmed().isEmpty() ? QStringLiteral("auto") : selection.trimmed();
+    g.fontSetting = sel;
+    QSettings st(configFilePath(), QSettings::IniFormat);
+    st.setValue(QStringLiteral("plugins/font"), sel);
+    return true;
+}
+
+QString ps::systemFontFamily() {
+    if (g.systemFontFamily.isEmpty())
+        g.systemFontFamily = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+    return g.systemFontFamily;
+}
+
+QString ps::effectiveFontFamily() {
+    const QString sel = fontSelection();
+    if (sel == QStringLiteral("system")) return systemFontFamily();
+    if (sel != QStringLiteral("auto")) return sel;
+    if (const ps::PluginInfo* p = findPlugin(g.activeUi, QStringLiteral("ui"))) {
+        if (!p->fontFamily.isEmpty()) return p->fontFamily;
+    }
+    return systemFontFamily();
+}
+
+QStringList ps::themeFonts() {
+    QStringList out;
+    if (const ps::PluginInfo* p = findPlugin(g.activeUi, QStringLiteral("ui"))) {
+        out = p->fonts;
+        if (!p->fontFamily.isEmpty() && !out.contains(p->fontFamily)) out.prepend(p->fontFamily);
+    }
+    return out;
+}
+
+QStringList ps::selectableFontFamilies() {
+    static QStringList families;
+    if (families.isEmpty()) {
+        QFontDatabase db;
+        const QStringList all = db.families();
+        for (const QString& fam : all) {
+            if (fam.startsWith('@')) continue;
+            const QList<QFontDatabase::WritingSystem> ws = db.writingSystems(fam);
+            if (ws.contains(QFontDatabase::Latin) || ws.contains(QFontDatabase::SimplifiedChinese)
+                || ws.contains(QFontDatabase::TraditionalChinese)) {
+                families.append(fam);
+            }
+        }
+    }
+    return families;
+}
+
 QString ps::baseStyleSheet() {
-    return QStringLiteral(R"QSS(
-QWidget { background-color:#0a1019; color:#cfd8ea; font-size:12px; }
+    const QString templ = QStringLiteral(R"QSS(
+/* ===== physics-simulator 统一基础主题 (可被 UI 插件覆盖) ===== */
+QWidget {
+    background-color: @bg@;
+    color: @text@;
+    font-size: 12px;
+    @fontRule@
+}
+QWidget#launcherRoot, QWidget#programWindow, QDialog#pluginDialog {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @windowFrom@, stop:1 @windowTo@);
+}
+QDialog { background-color: @bg@; }
+QWidget#sidePanel {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @panelFrom@, stop:1 @panelTo@);
+}
+QScrollArea { background: transparent; border: none; }
+QScrollArea#sideScroll, QScrollArea#sideScroll > QWidget { background: transparent; border: none; }
+QScrollArea#sideScroll > QWidget > QWidget { background: transparent; }
 QLabel { background: transparent; }
-QToolTip { background-color:#101b2e; color:#cfd8ea; border:1px solid #2b4772; padding:3px; }
-QPushButton { background:#16233a; border:1px solid #2b4772; border-radius:6px; padding:5px 9px; color:#cfd8ea; }
-QPushButton:hover { background:#1f3352; border-color:#3d6298; }
-QPushButton:pressed { background:#132036; }
-QPushButton:disabled { color:#5a6a85; background:#0f1828; border-color:#1c2b45; }
-QPushButton:checked { background:#24406b; border-color:#4b7fc4; }
-QPushButton#launchButton { background:#214a7d; border-color:#3f73b8; padding:8px 18px; font-weight:600; }
-QPushButton#launchButton:hover { background:#2a5c97; }
-QFrame#programCard { background:#0d1624; border:1px solid #1b2a44; border-radius:10px; }
-QFrame#programCard:hover { border-color:#3b5f95; }
-QLabel#launcherTitle { font-size:24px; font-weight:700; color:#e8eefc; }
-QLabel#launcherSubtitle { font-size:12px; color:#7f92b5; }
-QLabel#programTitle { font-size:15px; font-weight:600; color:#e8eefc; }
-QLabel#programSubtitle { color:#64769a; font-size:10px; }
-QLabel#programDesc { color:#9fb2d4; }
-QLabel#launcherSection { color:#8aa0c6; font-size:11px; }
-QLabel#dialogSectionTitle { font-weight:600; color:#e8eefc; }
-QLabel#dialogHint { color:#7f92b5; font-size:11px; }
-QLabel#pluginErrors { color:#d98383; font-size:11px; }
-QLabel#programStatus { color:#7f92b5; font-size:11px; }
-QLabel#footerInfo { color:#64769a; font-size:11px; }
+QToolTip { background-color: @tooltip@; color: @text@; border: 1px solid @borderStrong@; border-radius: 6px; padding: 5px 8px; }
+
+/* ---- 按钮 ---- */
+QPushButton {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @buttonFrom@, stop:1 @buttonTo@);
+    border: 1px solid @border@;
+    border-radius: 8px;
+    padding: 6px 12px;
+    color: @text@;
+    min-height: 18px;
+}
+QPushButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @buttonHoverFrom@, stop:1 @buttonHoverTo@);
+    border-color: @borderHover@;
+}
+QPushButton:pressed { background: @buttonTo@; border-color: @accent@; }
+QPushButton:focus { border-color: @accent@; }
+QPushButton:disabled { color: @textMuted@; background: @buttonTo@; border-color: @border@; }
+QPushButton:checked { background: @selection@; border-color: @accent@; color: @textBright@; }
+QPushButton#launchButton, QPushButton#primaryButton {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @primaryFrom@, stop:1 @primaryTo@);
+    border-color: @accent@;
+    color: @accentText@;
+    font-weight: 600;
+    padding: 8px 20px;
+}
+QPushButton#launchButton:hover, QPushButton#primaryButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @primaryHoverFrom@, stop:1 @primaryHoverTo@);
+    border-color: @accentHover@;
+}
+QPushButton#launchButton:pressed, QPushButton#primaryButton:pressed { background: @accentPressed@; }
+QPushButton#chipButton {
+    background: @input@;
+    border: 1px solid @border@;
+    border-radius: 13px;
+    padding: 5px 12px;
+    color: @textDim@;
+    font-size: 11px;
+}
+QPushButton#chipButton:hover { border-color: @borderHover@; color: @textBright@; background: @buttonTo@; }
+QPushButton#chipButton:pressed { background: @selection@; border-color: @accent@; }
+QPushButton#switchButton {
+    background: @input@;
+    border: 1px solid @borderStrong@;
+    color: @accentHover@;
+    font-weight: 600;
+}
+QPushButton#switchButton:hover { background: @selection@; border-color: @accent@; color: @textBright@; }
+
+/* ---- 主入口 ---- */
+QFrame#programCard {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @cardFrom@, stop:1 @cardTo@);
+    border: 1px solid @border@;
+    border-radius: 14px;
+}
+QFrame#programCard:hover {
+    border-color: @borderHover@;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @cardHoverFrom@, stop:1 @cardHoverTo@);
+}
+QLabel#launcherTitle { color: @textBright@; font-size: 26px; font-weight: 700; }
+QLabel#launcherSubtitle { color: @textMuted@; font-size: 12px; }
+QLabel#launcherSection { color: @textDim@; font-size: 11px; font-weight: 600; padding-top: 4px; }
+QLabel#programTitle { color: @textBright@; font-size: 15px; font-weight: 600; }
+QLabel#programSubtitle { color: @textMuted@; font-size: 11px; }
+QLabel#cardEyebrow { color: @accentHover@; font-size: 10px; font-weight: 600; }
+QLabel#programDesc { color: @textDim@; font-size: 12px; }
+QLabel#programStatus { color: @textMuted@; font-size: 11px; }
+QLabel#programStatus[built="true"] { color: @success@; }
+QLabel#programStatus[built="false"] { color: @warning@; }
+QLabel#tagChip {
+    background: @input@;
+    color: @textMuted@;
+    border: 1px solid @border@;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 10px;
+}
+QLabel#footerInfo { color: @textMuted@; font-size: 11px; border-top: 1px solid @border@; padding-top: 10px; }
+
+/* ---- 子程序侧栏 ---- */
+QLabel#panelTitle { color: @textBright@; font-size: 16px; font-weight: 700; border-left: 3px solid @accent@; padding-left: 9px; }
+QLabel#sectionTitle { color: @textDim@; font-size: 11px; font-weight: 600; border-top: 1px solid @border@; padding-top: 9px; }
+QLabel#valueLabel { color: @textDim@; font-size: 11px; }
+QLabel#hintLabel { color: @textMuted@; font-size: 11px; }
+QLabel#statsLabel { color: @textDim@; font-size: 11px; border-top: 1px solid @border@; padding-top: 8px; }
+QLabel#legendLabel { color: @textDim@; font-size: 11px; border-top: 1px solid @border@; padding-top: 8px; }
+QLabel#fieldStrong { color: @textBright@; font-weight: 600; }
+
+/* ---- 插件管理 ---- */
+QLabel#dialogTitle { color: @textBright@; font-size: 20px; font-weight: 700; }
+QLabel#dialogSectionTitle { color: @textBright@; font-size: 13px; font-weight: 600; border-left: 3px solid @accent@; padding-left: 8px; }
+QLabel#dialogHint { color: @textMuted@; font-size: 11px; }
+QLabel#pluginErrors { color: @danger@; font-size: 11px; }
+
+/* ---- 输入控件 ---- */
+QLineEdit {
+    background-color: @input@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 7px;
+    padding: 5px 9px;
+    selection-background-color: @selection@;
+    selection-color: @selectionText@;
+}
+QComboBox, QSpinBox, QDoubleSpinBox {
+    background-color: @input@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 7px;
+    padding: 5px 9px;
+    padding-right: 26px;
+    min-height: 18px;
+}
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover { border-color: @borderHover@; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: @accent@; }
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled { color: @textMuted@; background-color: @buttonTo@; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 24px; border: none; }
+QComboBox::down-arrow { image: url("@assetChevronDown@"); width: 12px; height: 12px; }
+QComboBox QAbstractItemView {
+    background-color: @menu@;
+    color: @text@;
+    border: 1px solid @borderStrong@;
+    border-radius: 8px;
+    padding: 5px;
+    selection-background-color: @selection@;
+    selection-color: @selectionText@;
+    outline: 0;
+}
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    border: none;
+    border-left: 1px solid @border@;
+    border-top-right-radius: 7px;
+    background: transparent;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    border: none;
+    border-left: 1px solid @border@;
+    border-bottom-right-radius: 7px;
+    background: transparent;
+}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover { background: @buttonFrom@; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url("@assetChevronUp@"); width: 12px; height: 12px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url("@assetChevronDown@"); width: 12px; height: 12px; }
+
+/* ---- 复选框 ---- */
+QCheckBox { background: transparent; spacing: 8px; color: @text@; }
+QCheckBox::indicator {
+    width: 18px;
+    height: 18px;
+    border: 1px solid @borderStrong@;
+    border-radius: 5px;
+    background-color: @input@;
+}
+QCheckBox::indicator:hover { border-color: @accent@; }
+QCheckBox::indicator:checked { background-color: @accent@; border-color: @accent@; image: url("@assetCheck@"); }
+QCheckBox::indicator:checked:hover { background-color: @accentHover@; border-color: @accentHover@; }
+QCheckBox::indicator:disabled { background-color: @buttonTo@; border-color: @border@; }
+
+/* ---- 滑块 ---- */
 QSlider { background: transparent; }
-QSlider::groove:horizontal { height:3px; background:#22314d; border-radius:1px; }
-QSlider::sub-page:horizontal { background:#3b6fb5; border-radius:1px; }
-QSlider::handle:horizontal { width:12px; margin:-5px 0; border-radius:6px; background:#5aa2ff; }
-QSlider::handle:horizontal:hover { background:#7fb6ff; }
-QCheckBox { background: transparent; spacing:6px; }
-QListWidget { background:#0f1726; color:#9fb2d4; border:1px solid #1b2a44; border-radius:4px; }
-QListWidget::item { padding:4px; }
-QListWidget::item:selected { background:#1d3355; color:#dbe6fb; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background:#0f1726; color:#cfd8ea; border:1px solid #1b2a44; border-radius:4px; padding:3px 6px; }
-QComboBox QAbstractItemView { background:#0f1726; color:#cfd8ea; selection-background-color:#1d3355; }
-QMenu { background:#101b2e; border:1px solid #2b4772; padding:4px; }
-QMenu::item { padding:4px 18px; }
-QMenu::item:selected { background:#1f3352; }
-QScrollBar:vertical { background:#0a1019; width:10px; margin:0; }
-QScrollBar::handle:vertical { background:#243a5e; min-height:20px; border-radius:4px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-QDialog { background:#0a1019; }
+QSlider::groove:horizontal { height: 4px; background: @sliderGroove@; border-radius: 2px; }
+QSlider::sub-page:horizontal {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 @sliderFrom@, stop:1 @sliderTo@);
+    border-radius: 2px;
+}
+QSlider::handle:horizontal { width: 14px; height: 14px; margin: -6px 0; border-radius: 8px; background: @sliderHandle@; border: 1px solid @bg@; }
+QSlider::handle:horizontal:hover { background: @sliderHandleHover@; }
+QSlider::handle:horizontal:pressed { background: @textBright@; }
+QSlider::groove:vertical { width: 4px; background: @sliderGroove@; border-radius: 2px; }
+QSlider::sub-page:vertical { background: @sliderFrom@; border-radius: 2px; }
+QSlider::handle:vertical { width: 14px; height: 14px; margin: 0 -6px; border-radius: 8px; background: @sliderHandle@; border: 1px solid @bg@; }
+QSlider::handle:vertical:hover { background: @sliderHandleHover@; }
+
+/* ---- 列表 / 视图 ---- */
+QListWidget {
+    background-color: @input@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    padding: 5px;
+    outline: 0;
+}
+QListWidget::item { padding: 7px 9px; border-radius: 6px; margin: 1px 0; }
+QListWidget::item:hover { background-color: @buttonTo@; }
+QListWidget::item:selected { background-color: @selection@; color: @selectionText@; }
+QListWidget#historyList { font-size: 11px; }
+QListWidget#historyList::item { padding: 4px 6px; }
+QListView, QTreeView, QTableView {
+    background-color: @input@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 8px;
+    selection-background-color: @selection@;
+    selection-color: @selectionText@;
+    alternate-background-color: @buttonTo@;
+}
+QHeaderView::section { background-color: @buttonTo@; color: @textDim@; border: 0; border-bottom: 1px solid @border@; padding: 5px 8px; }
+
+/* ---- 菜单 ---- */
+QMenu { background-color: @menu@; color: @text@; border: 1px solid @borderStrong@; border-radius: 8px; padding: 5px; }
+QMenu::item { padding: 6px 22px 6px 14px; border-radius: 5px; }
+QMenu::item:selected { background-color: @selection@; color: @selectionText@; }
+QMenu::separator { height: 1px; background: @border@; margin: 5px 8px; }
+
+/* ---- 滚动条 ---- */
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px 2px 2px 0; }
+QScrollBar::handle:vertical { background: @scrollHandle@; min-height: 24px; border-radius: 3px; }
+QScrollBar::handle:vertical:hover { background: @scrollHandleHover@; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0 2px 2px 2px; }
+QScrollBar::handle:horizontal { background: @scrollHandle@; min-width: 24px; border-radius: 3px; }
+QScrollBar::handle:horizontal:hover { background: @scrollHandleHover@; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+
+/* ---- 分割条 ---- */
+QSplitter::handle { background-color: @handle@; }
+QSplitter::handle:hover { background-color: @handleHover@; }
+QSplitter::handle:horizontal { width: 6px; }
+QSplitter::handle:vertical { height: 6px; }
+
+/* ---- 标签页 / 分组框 ---- */
+QTabWidget::pane { border: 1px solid @border@; border-radius: 10px; top: -1px; background: @input@; }
+QTabBar::tab { background: transparent; color: @textDim@; padding: 7px 14px; border-bottom: 2px solid transparent; }
+QTabBar::tab:hover { color: @textBright@; }
+QTabBar::tab:selected { color: @textBright@; border-bottom-color: @accent@; }
+QGroupBox { border: 1px solid @border@; border-radius: 10px; margin-top: 14px; padding-top: 10px; background: transparent; }
+QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 12px; padding: 0 5px; color: @textDim@; }
 )QSS");
+    return substituteThemeTokens(templ, activePalette(), qssFontFamilyRule());
 }
 
 QString ps::combinedStyleSheet() {
+    const QHash<QString, QString> palette = activePalette();
     QString qss = baseStyleSheet();
-    if (const ps::PluginInfo* p = findPlugin(g.activeUi, "ui")) {
+    if (const ps::PluginInfo* p = findPlugin(g.activeUi, QStringLiteral("ui"))) {
         if (!p->stylesheet.isEmpty()) {
-            QFile f(p->rootDir + "/" + p->stylesheet);
+            QFile f(p->rootDir + QStringLiteral("/") + p->stylesheet);
             if (f.open(QIODevice::ReadOnly)) {
+                const QString extra = resolveQssUrls(QString::fromUtf8(f.readAll()), p->rootDir);
                 qss += QStringLiteral("\n/* UI 插件: ") + p->id + QStringLiteral(" */\n");
-                qss += resolveQssUrls(QString::fromUtf8(f.readAll()), p->rootDir);
+                qss += substituteThemeTokens(extra, palette, QString());   // 插件 QSS 也可使用 @token@
                 qss += QStringLiteral("\n");
             }
         }
@@ -658,6 +1164,15 @@ void ps::translateWidgets(QWidget* root) {
 void ps::applyUnifiedUi(QWidget* window) {
     if (qApp) {
         qApp->setStyleSheet(combinedStyleSheet());
+        // 字体族: 默认使用系统字体; UI 插件或用户可在插件管理中选择其他字体。
+        QFont f = qApp->font();
+        const QString fam = effectiveFontFamily();
+        if (fam.isEmpty() || fam == systemFontFamily()) {
+            f = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+        } else {
+            f.setFamily(fam);
+        }
+        qApp->setFont(f);
         const QPixmap logo = uiLogoPixmap();
         if (!logo.isNull()) qApp->setWindowIcon(QIcon(logo));
     }

@@ -44,5 +44,16 @@
   "插件已导入并加载，请在列表中选择以启用。": "The plugin was imported and loaded. Select it in the list to enable it.",
   "自动（系统语言）": "Auto (system language)",
   "根据系统语言自动选择；无法识别时使用 English。": "Follows the system language automatically; falls back to English when unrecognized.",
-  "（自动）": " (auto)"
+  "（自动）": " (auto)",
+  "字体": "Font",
+  "字体：": "Font: ",
+  "跟随主题": "Follow theme",
+  "系统默认": "System default",
+  "主题推荐字体": "Theme-recommended font",
+  "当前字体": "Current font",
+  "使用系统默认字体。": "Use the system default font.",
+  "使用当前 UI 插件指定的字体；未指定时使用系统默认字体。": "Use the font specified by the active UI plugin; falls back to the system default font.",
+  "字体跟随主题；主题未指定时使用系统默认字体。子程序在下次启动时使用所选字体。": "Font follows the theme; if the theme specifies none, the system default font is used. Subprograms use the selected font on the next launch.",
+  "选择界面主题。主题可自定义配色、渐变与字体；子程序在下次启动时使用所选主题。": "Choose the interface theme. A theme can customize colors, gradients and fonts; subprograms use the selected theme on their next launch.",
+  "插件包为 .zip，顶层必须包含 meta.json；语言文件放在 lang/，UI 的 QSS 放在 ui/，图片放在 images/；配色、渐变与字体在 meta.json 的 ui 字段中定义。规范与示例见 plugins/README.md。": "Plugins are .zip files with a top-level meta.json; translations go under lang/, UI stylesheets under ui/, and images under images/. Colors, gradients and fonts are defined in the ui object of meta.json. See plugins/README.md for the full spec and examples."
 }

@@ -80,14 +80,14 @@ physics-simulator/
 - 自动在仓库布局中定位可执行文件（从主入口和当前目录向上查找 `programs/<id>/qt/` 等），
   `nbody-gravity` 也兼容旧名 `nbodyqt`，`micro-particles` 也兼容旧名 `nbodyqt-test`；
 - 可用环境变量 `PHYSICS_SIM_GRAVITY_BIN` / `PHYSICS_SIM_MICRO_BIN` 指定子程序路径；
-- 标题区显示当前 UI 插件的 logo；底部显示语言（自动时显示「（自动）」）、主题与插件数量；
-- 「插件管理」窗口：选择语言（自动 / 各语言包）、选择 UI 主题、导入 `.zip`、重新扫描、打开用户插件目录；
+- 标题区显示当前 UI 插件的 logo；底部显示语言（自动时显示「（自动）」）、主题、字体与插件数量；
+- 「插件管理」窗口：选择语言（自动 / 各语言包）、选择 UI 主题、选择字体、导入 `.zip`、重新扫描、打开用户插件目录；
 - 每个子程序面板还有「切换到另一程序」按钮（`execv` 替换当前进程；切换时不复用 `--preset`，其它命令行参数沿用）。
 
 ```bash
 ./physics-simulator                 # 图形主入口
 ./physics-simulator --plugins       # 直接打开插件管理窗口
-./physics-simulator --list          # 命令行列出程序、插件、当前语言/主题与系统检测结果
+./physics-simulator --list          # 命令行列出程序、插件、当前语言/主题/字体与系统检测结果
 ./physics-simulator --open nbody-gravity
 ./physics-simulator --open micro-particles
 ./physics-simulator --plugin-dir    # 打印用户插件目录
@@ -95,10 +95,13 @@ physics-simulator/
 
 ## 统一 UI
 
-- 公共模块 `common/ps_common.cpp` 定义统一的基础深色主题与控件样式（QPushButton、QSlider、QCheckBox、
-  QListWidget、QMenu、QDialog 等），主入口与两个子程序在界面构建结尾调用 `ps::applyUnifiedUi()` 应用；
-- 子程序使用相同的标题/副标题样式（`programTitle`、`programSubtitle`）、按钮换行布局与配色；
-- UI 插件可在基础主题之后追加自己的 QSS，并可用 logo / 图片（见插件规范）；
+- 公共模块 `common/ps_common.cpp` 定义统一的深色主题与控件样式（按钮 / 滑块 / 复选框 / 下拉框 / 数字框 / 列表 /
+  滚动条 / 分割条 / 菜单 / 对话框等），包含卡片与按钮渐变、强调色、圆角与悬停态；主入口与两个子程序在界面构建结尾调用 `ps::applyUnifiedUi()` 应用；
+- 主入口卡片显示程序图标、技术标签与构建状态；子程序左侧控制面板有独立滚动区、分组标题、主按钮与数值标签；
+- 基础主题采用语义化配色令牌（`text`、`accent`、`cardFrom` 等，完整列表见 [plugins/README.md](plugins/README.md)）；
+  UI 插件可在 `meta.json` 的 `ui.colors` / `ui.gradients` 中覆盖任意颜色与渐变起止色，也可追加 QSS、logo 与图片；
+- 字体默认使用系统默认字体；UI 插件可用 `ui.font` 指定主题字体；也可在主入口「插件管理 → 字体」中切换为任意已安装字体
+  （主入口立即生效，子程序下次启动生效）；
 - Web 版本沿用各自原 Web 样式，不使用 Qt 主题与插件（见各子章节）。
 
 ## 语言
@@ -128,6 +131,7 @@ physics-simulator/
 [plugins]
 language=auto          # auto | zh-hans | zh-hant | english | 其它语言插件 id
 ui=aurora             # 空 = 使用基础主题；或 UI 插件 id
+font=auto             # auto（跟随主题）/ system（系统默认）/ 字体族名
 ```
 
 语言文本格式与插件规范见 [plugins/README.md](plugins/README.md)。
@@ -147,12 +151,13 @@ my-plugin.zip
 
 `meta.json` 通用字段：`schema`（固定 `physics-simulator.plugin/1`）、`id`、`name`、`version`、`type`（`language`/`ui`），
 可选 `description`、`author`、`license`、`homepage`。语言插件使用 `language.locale`、`language.name`、`language.files`（都位于 `lang/`）；
-UI 插件使用 `ui.stylesheet`（位于 `ui/`）、`ui.logo`、`ui.images_dir`（默认 `images`）。
+UI 插件使用 `ui.stylesheet`（位于 `ui/`）、`ui.logo`、`ui.images_dir`（默认 `images`），
+以及可选的 `ui.colors`（配色令牌）、`ui.gradients`（渐变起止色）、`ui.font` / `ui.fonts`（主题字体与推荐字体）。
 
 - 插件目录：`plugins/dist`（随仓库示例）、`~/.local/share/physics-simulator/plugins`（用户目录）、
   以及 `PHYSICS_SIM_PLUGIN_DIR` 环境变量指定的目录（搜索优先级：环境变量 > 用户目录 > 内置）；
 - 主入口「插件管理」中导入 `.zip` 后会复制到用户插件目录并加载；「重新扫描」可重新读取；
-- 示例：`language-en`、`language-zh-hans`、`language-zh-hant`、`ui-aurora`；`bash plugins/package.sh` 重新打包；
+- 示例：`language-en`、`language-zh-hans`、`language-zh-hant`、`ui-aurora`（紫青配色、渐变与字体）；`bash plugins/package.sh` 重新打包；
 - **完整 `meta.json` 规范、字段约束、语言 JSON 格式、QSS 图片路径、错误信息与限制见 [plugins/README.md](plugins/README.md)**。
 
 ## 子项目一：N体万有引力系统模拟

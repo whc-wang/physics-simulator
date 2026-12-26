@@ -1,44 +1,8 @@
-/* Aurora Theme — UI 插件示例.
- * 通过追加在基础主题之后覆盖配色; 图片相对插件根目录解析。
+/* Aurora Theme — 配色、渐变与字体由 meta.json 的 ui.colors / ui.gradients / ui.font 提供。
+ * 这里只追加少量图片装饰; 图片相对插件根目录自动解析。
  */
-QWidget { background-color:#0b0a1c; color:#e6dcff; }
-QLabel { background: transparent; }
-QToolTip { background-color:#171436; color:#e6dcff; border:1px solid #4a3f8f; padding:3px; }
-QPushButton { background:#1a1638; border:1px solid #4a3f8f; border-radius:6px; padding:5px 9px; color:#e6dcff; }
-QPushButton:hover { background:#262056; border-color:#7c6cff; }
-QPushButton:pressed { background:#14112b; }
-QPushButton:disabled { color:#6d6595; background:#121028; border-color:#2c2657; }
-QPushButton:checked { background:#33277a; border-color:#59f0ff; }
-QPushButton#launchButton { background:#3a2c8a; border-color:#7c6cff; padding:8px 18px; font-weight:600; }
-QPushButton#launchButton:hover { background:#4b3aad; border-color:#59f0ff; }
-QFrame#programCard { background-color:#12102c; background-image: url(images/card-glow.png); background-position: bottom right; background-repeat: no-repeat; border:1px solid #2c2657; border-radius:10px; }
-QFrame#programCard:hover { border-color:#59f0ff; }
-QLabel#launcherTitle { color:#f4f0ff; }
-QLabel#launcherSubtitle { color:#9b91c9; }
-QLabel#launcherSection { color:#9b91c9; }
-QLabel#programTitle { color:#f4f0ff; }
-QLabel#programSubtitle { color:#9b91c9; }
-QLabel#programDesc { color:#c4bae8; }
-QLabel#programStatus { color:#9b91c9; }
-QLabel#footerInfo { color:#8a7fbd; }
-QLabel#dialogSectionTitle { color:#f4f0ff; }
-QLabel#dialogHint { color:#9b91c9; }
-QLabel#pluginErrors { color:#ff8d8d; }
-QSlider { background: transparent; }
-QSlider::groove:horizontal { height:3px; background:#2a2455; border-radius:1px; }
-QSlider::sub-page:horizontal { background:#7c6cff; border-radius:1px; }
-QSlider::handle:horizontal { width:12px; margin:-5px 0; border-radius:6px; background:#59f0ff; }
-QSlider::handle:horizontal:hover { background:#9bffff; }
-QCheckBox { background: transparent; spacing:6px; }
-QListWidget { background:#111029; color:#c4bae8; border:1px solid #2c2657; border-radius:4px; }
-QListWidget::item { padding:4px; }
-QListWidget::item:selected { background:#30286b; color:#f4f0ff; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background:#111029; color:#e6dcff; border:1px solid #2c2657; border-radius:4px; padding:3px 6px; }
-QComboBox QAbstractItemView { background:#111029; color:#e6dcff; selection-background-color:#30286b; }
-QMenu { background:#171436; border:1px solid #4a3f8f; padding:4px; }
-QMenu::item { padding:4px 18px; }
-QMenu::item:selected { background:#262056; }
-QScrollBar:vertical { background:#0b0a1c; width:10px; margin:0; }
-QScrollBar::handle:vertical { background:#2f2760; min-height:20px; border-radius:4px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-QDialog { background:#0b0a1c; }
+QFrame#programCard {
+    background-image: url(images/card-glow.png);
+    background-position: bottom right;
+    background-repeat: no-repeat;
+}
