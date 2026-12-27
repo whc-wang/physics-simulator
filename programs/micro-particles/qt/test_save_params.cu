@@ -169,6 +169,15 @@ int main() {
     q.daysFrac = 999999; memcpy(b.data() + 20, &q, sizeof(q));
     if (badCase(b, "invalid daysFrac accepted")) return 1;
   }
+  {
+    // 恶意存档: LATTICEMODE + latticeSweeps=1000 必须拒绝 (UI 上限 20)
+    auto b = bytes;
+    sim::PhysicsParams q; memcpy(&q, b.data() + 20, sizeof(q));
+    q.flags |= sim::PHYS_FLAG_LATTICEMODE;
+    q.latticeSweeps = 1000;
+    memcpy(b.data() + 20, &q, sizeof(q));
+    if (badCase(b, "latticeSweeps=1000 accepted")) return 1;
+  }
   // 天体记录数值校验: 零/负/NaN 质量与 Inf/NaN 坐标必须拒绝 (防 NaN 注入与稀疏零洞)
   {
     const size_t body0 = 20 + sizeof(sim::PhysicsParams);

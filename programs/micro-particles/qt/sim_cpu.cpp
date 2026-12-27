@@ -946,7 +946,7 @@ bool valid_physics_params(const sim::PhysicsParams& p) {
   if (p.fireCount < 0 || p.fireCount > 100000) return false;
   if (p.fireRU < 0 || p.fireRU > 100 || p.fireRD < 0 || p.fireRD > 100 || p.fireRE < 0 || p.fireRE > 100) return false;
   if (p.nucZ < 1 || p.nucZ > 118 || p.nucN < 0 || p.nucN > 300 || p.nucQ < -10 || p.nucQ > 118) return false;
-  if (p.latticeSweeps < 1 || p.latticeSweeps > 1000) return false;
+  if (p.latticeSweeps < 1 || p.latticeSweeps > 20) return false;   // 与 UI 上限一致, 防存档放大计算量
   if (p.daysFrac < -500000 || p.daysFrac > 500000) return false;
   return true;
 }

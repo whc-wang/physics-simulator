@@ -8,8 +8,17 @@ cd "$QT_DIR" || { echo "error: QT_DIR not found: $QT_DIR" >&2; exit 1; }
 N=${1:-100000}; SECS=${2:-4}
 LOG=$(mktemp "${TMPDIR:-/tmp}/qt_render_${N}.XXXXXX.log")
 LOCK_DIR="${XDG_RUNTIME_DIR:-$HOME/.cache}/physics-simulator"
-mkdir -p "$LOCK_DIR" && chmod 700 "$LOCK_DIR" 2>/dev/null || true
-exec 9>"$LOCK_DIR/qt_matrix.lock"; flock -n 9 || { echo "error: another render_matrix2 is running" >&2; exit 1; }
+if [[ -L "$LOCK_DIR" ]] || [[ -e "$LOCK_DIR" && ! -d "$LOCK_DIR" ]]; then
+  echo "error: lock dir is not a real directory: $LOCK_DIR" >&2; exit 1
+fi
+mkdir -p "$LOCK_DIR"
+chmod 700 "$LOCK_DIR" 2>/dev/null || true
+if [[ -L "$LOCK_DIR" || "$(stat -c %u "$LOCK_DIR" 2>/dev/null || echo -1)" != "$(id -u)" ]]; then
+  echo "error: lock dir not owned by current user: $LOCK_DIR" >&2; exit 1
+fi
+LOCK="$LOCK_DIR/qt_matrix.lock"
+[[ -L "$LOCK" ]] && { echo "error: lock file is a symlink: $LOCK" >&2; exit 1; }
+exec 9>"$LOCK"; flock -n 9 || { echo "error: another render_matrix2 is running" >&2; exit 1; }
 : > "$LOG"
 run() {
   local tag="$1"; shift

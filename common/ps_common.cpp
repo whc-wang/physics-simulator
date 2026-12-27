@@ -38,6 +38,9 @@
 #include <QWidget>
 #include <zlib.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace {
 
 struct PsState {
@@ -1350,6 +1353,46 @@ QString ps::findProgramBinary(const QString& id) {
     return findProgramBinaryVariant(id, QString());
 }
 
+// 程序查找信任校验: 目录必须属于当前用户或 root, 且不能 world-writable;
+// group-writable 仅允许当前进程的 effective group (避免共享组内其他用户替换)。
+static bool trustedDirComponent(const QString& path) {
+    struct stat st{};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0) return false;
+    if (!S_ISDIR(st.st_mode)) return false;
+    if (st.st_uid != ::geteuid() && st.st_uid != 0) return false;
+    if (st.st_mode & S_IWOTH) return false;
+    if ((st.st_mode & S_IWGRP) && st.st_gid != ::getegid()) return false;
+    return true;
+}
+
+static bool trustedDirChain(const QString& dir) {
+    const QString canon = QFileInfo(dir).canonicalFilePath();
+    if (canon.isEmpty()) return false;
+    if (!trustedDirComponent(QStringLiteral("/"))) return false;
+    QString cur;
+    for (const QString& part : canon.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        cur += QLatin1Char('/') + part;
+        if (!trustedDirComponent(cur)) return false;
+    }
+    return true;
+}
+
+static bool trustedExecutableInRoot(const QString& root, const QString& cand) {
+    QFileInfo fi(cand);
+    if (!fi.isFile() || !fi.isExecutable()) return false;
+    const QString canonFile = fi.canonicalFilePath();
+    const QString canonRoot = QFileInfo(root).canonicalFilePath();
+    if (canonFile.isEmpty() || canonRoot.isEmpty()) return false;
+    if (!canonFile.startsWith(canonRoot + QLatin1Char('/'))) return false;
+    struct stat st{};
+    if (::stat(QFile::encodeName(canonFile).constData(), &st) != 0) return false;
+    if (!S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0) return false;
+    if (st.st_uid != ::geteuid()) return false;
+    if (st.st_mode & S_IWOTH) return false;
+    if ((st.st_mode & S_IWGRP) && st.st_gid != ::getegid()) return false;
+    return true;
+}
+
 QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) {
     // id 只允许简单标识符, 防止通过 --open 传入 ../ 之类的路径跳出受信任根目录
     if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains(QStringLiteral(".."))) return QString();
@@ -1388,20 +1431,19 @@ QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) 
         QDir d(base);
         for (int up = 0; up < 8; ++up) {
             const QString a = d.absolutePath();
-            if (!visited.contains(a)) {
+            if (!visited.contains(a) && trustedDirChain(a)) {
                 visited.insert(a);
                 for (const QString& name : names) {
+                    // 仅允许明确的程序目录布局, 不再接受 <祖先目录>/<程序名> 或 bin/<程序名>
                     const QStringList cands = {
                         a + QStringLiteral("/programs/") + id + QStringLiteral("/qt/") + name,
                         a + QStringLiteral("/programs/") + id + QStringLiteral("/") + name,
                         a + QStringLiteral("/") + id + QStringLiteral("/qt/") + name,
                         a + QStringLiteral("/") + id + QStringLiteral("/") + name,
-                        a + QStringLiteral("/") + name,
-                        a + QStringLiteral("/bin/") + name,
                     };
                     for (const QString& c : cands) {
-                        QFileInfo fi(c);
-                        if (fi.isFile() && fi.isExecutable()) return fi.absoluteFilePath();
+                        if (trustedExecutableInRoot(a, c))
+                            return QFileInfo(c).canonicalFilePath();
                     }
                 }
             }

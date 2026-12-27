@@ -1499,7 +1499,16 @@ static inline float autoQuad(int n) {
 
 void GLView::paintLattice() {
   if (!g_latticeInit) latticeInit();
-  for (int s = 0; s < g_sweepsPerFrame; s++) latticeSweep(g_beta);
+  // 暂停时只渲染不扫描; 每帧扫描数上限 20 且带 8ms 时间预算
+  if (!P || (!P->paused && !(g_bench && g_nophys))) {
+    QElapsedTimer budget;
+    budget.start();
+    const int sweeps = std::clamp(g_sweepsPerFrame, 1, 20);
+    for (int s = 0; s < sweeps; s++) {
+      if (s > 0 && budget.elapsed() >= 8) break;
+      latticeSweep(g_beta);
+    }
+  }
   latticeStrength();
   const int L = LATT_L; const float S = 2.6f; const float cell = 2.f * S / L;
   const float ox = -S, oy = -S, oz = -S;
@@ -2551,8 +2560,8 @@ int main(int argc, char** argv) {
     g_fireRU = sp.fireRU; g_fireRD = sp.fireRD; g_fireRE = sp.fireRE;
     g_nucZ = sp.nucZ; g_nucN = sp.nucN; g_nucQ = sp.nucQ;
     g_nucAnti = nucAnti;
-    g_beta = sp.latticeBeta;
-    g_sweepsPerFrame = sp.latticeSweeps;
+    g_beta = std::clamp(sp.latticeBeta, 1.0f, 6.0f);
+    g_sweepsPerFrame = std::clamp(sp.latticeSweeps, 1, 20);
     g_latticeMode = latticeMode;
     syncLabels();
     syncLat();
