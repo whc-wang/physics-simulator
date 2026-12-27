@@ -1862,6 +1862,8 @@ int load_state(FILE* fp) {
     } else {  // v1 / main v4 stride20
       ox = f[0]; oy = f[1]; ovx = f[2]; ovy = f[3]; om = f[4];
     }
+    // 粒子种类合法范围 0..12 (与 g_spMass / fireSpecies 一致), 越界拒绝
+    if (bodyKind != 0 && (osp < 0 || osp > 12)) return false;
     const float LIM = 1e12f, MMAX = 1e18f;
     if (!std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz) ||
         !std::isfinite(ovx) || !std::isfinite(ovy) || !std::isfinite(ovz) ||

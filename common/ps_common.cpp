@@ -27,10 +27,13 @@
 #include <QPainter>
 #include <QPen>
 #include <QRegularExpression>
+#include <QRandomGenerator>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QWidget>
 #include <zlib.h>
@@ -148,6 +151,7 @@ quint32 rd32(const QByteArray& d, int off) {
 
 struct ZipEntry {
     QString name;
+    QByteArray rawName;
     quint16 method = 0;
     quint32 crc = 0;
     quint32 compSize = 0;
@@ -195,27 +199,20 @@ bool parseZip(const QByteArray& data, QVector<ZipEntry>* entries, QString* err) 
         const int commentLen = rd16(data, pos + 32);
         e.localOffset = rd32(data, pos + 42);
         if (pos + 46 + nameLen > end) { if (err) *err = QStringLiteral("ZIP 文件名越界"); return false; }
-        e.name = QString::fromUtf8(data.constData() + pos + 46, nameLen);
+        e.rawName = data.mid(pos + 46, nameLen);
+        e.name = QString::fromUtf8(e.rawName);
         entries->append(e);
         pos += 46 + nameLen + extraLen + commentLen;
     }
     return true;
 }
 
-bool extractZip(const QString& zipPath, const QString& destDir, QString* err) {
+bool extractZipData(const QByteArray& data, const QString& destDir, QString* err) {
     constexpr qint64 MAX_ZIP_BYTES = 128LL * 1024 * 1024;
-    const QFileInfo zfi(zipPath);
-    if (zfi.exists() && zfi.size() > MAX_ZIP_BYTES) {
+    if (data.size() > MAX_ZIP_BYTES) {
         if (err) *err = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
         return false;
     }
-    QFile zf(zipPath);
-    if (!zf.open(QIODevice::ReadOnly)) { if (err) *err = QStringLiteral("无法打开 ZIP"); return false; }
-    if (zf.size() > MAX_ZIP_BYTES) {
-        if (err) *err = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
-        return false;
-    }
-    const QByteArray data = zf.readAll();
     QVector<ZipEntry> entries;
     if (!parseZip(data, &entries, err)) return false;
     if (entries.size() > 1000) { if (err) *err = QStringLiteral("ZIP 文件数过多"); return false; }
@@ -250,6 +247,16 @@ bool extractZip(const QString& zipPath, const QString& destDir, QString* err) {
         }
         const int lNameLen = rd16(data, e.localOffset + 26);
         const int lExtraLen = rd16(data, e.localOffset + 28);
+        if (static_cast<quint64>(e.localOffset) + 30ull + lNameLen + lExtraLen > static_cast<quint64>(data.size())) {
+            if (err) *err = QStringLiteral("ZIP 本地文件头越界");
+            return false;
+        }
+        // 本地文件头文件名必须与中央目录完全一致, 防止 ZIP parser differential
+        const QByteArray localName = data.mid(e.localOffset + 30, lNameLen);
+        if (localName != e.rawName) {
+            if (err) *err = QStringLiteral("ZIP 本地文件头文件名与中央目录不一致");
+            return false;
+        }
         const quint64 dOff = static_cast<quint64>(e.localOffset) + 30ull + lNameLen + lExtraLen;
         if (dOff + e.compSize > static_cast<quint64>(data.size())) {
             if (err) *err = QStringLiteral("ZIP 数据越界");
@@ -287,12 +294,29 @@ bool extractZip(const QString& zipPath, const QString& destDir, QString* err) {
         if (actualCrc != e.crc) { if (err) *err = QStringLiteral("ZIP CRC 校验失败"); return false; }
         const QString parent = QFileInfo(target).path();
         if (!parent.isEmpty() && parent != ".") QDir().mkpath(parent);
+        if (QFileInfo(target).isSymLink()) { if (err) *err = QStringLiteral("ZIP 目标为符号链接"); return false; }
         QFile of(target);
         if (!of.open(QIODevice::WriteOnly | QIODevice::Truncate)) { if (err) *err = QStringLiteral("无法写入 ") + target; return false; }
         if (of.write(out) != out.size()) { if (err) *err = QStringLiteral("写入失败 ") + target; return false; }
         of.close();
     }
     return true;
+}
+
+bool extractZip(const QString& zipPath, const QString& destDir, QString* err) {
+    constexpr qint64 MAX_ZIP_BYTES = 128LL * 1024 * 1024;
+    QFile zf(zipPath);
+    if (!zf.open(QIODevice::ReadOnly)) { if (err) *err = QStringLiteral("无法打开 ZIP"); return false; }
+    if (zf.size() > MAX_ZIP_BYTES) {
+        if (err) *err = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
+        return false;
+    }
+    const QByteArray data = zf.readAll();
+    if (data.size() > MAX_ZIP_BYTES) {
+        if (err) *err = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
+        return false;
+    }
+    return extractZipData(data, destDir, err);
 }
 // ---- 主题配色令牌 / 渐变 / 字体 ----
 
@@ -619,9 +643,7 @@ void loadTranslationsLocked() {
 // ---- 样式: 相对 URL 解析 (支持 url(images/x.png) 与 $PLUGIN_DIR 占位符) ----
 
 QString resolveQssUrls(QString css, const QString& rootDir) {
-    const QString rootAbs = QDir(rootDir).absolutePath();
-    css.replace(QStringLiteral("${PLUGIN_DIR}"), rootAbs);
-    css.replace(QStringLiteral("$PLUGIN_DIR"), rootAbs);
+    const QString rootAbs = QDir::cleanPath(QDir(rootDir).absolutePath());
     int pos = 0;
     while (true) {
         const int startUrl = css.indexOf(QStringLiteral("url("), pos);
@@ -629,21 +651,33 @@ QString resolveQssUrls(QString css, const QString& rootDir) {
         const int start = startUrl + 4;
         const int end = css.indexOf(QStringLiteral(")"), start);
         if (end < 0) break;
-        QString raw = css.mid(start, end - start).trimmed();
-        QString path = raw;
-        if (path.size() >= 2 && path.startsWith(QStringLiteral("\"")) && path.endsWith(QStringLiteral("\""))) {
+        QString path = css.mid(start, end - start).trimmed();
+        if (path.size() >= 2 && ((path.startsWith(QLatin1Char('"')) && path.endsWith(QLatin1Char('"')))
+                              || (path.startsWith(QLatin1Char('\'')) && path.endsWith(QLatin1Char('\''))))) {
             path = path.mid(1, path.size() - 2).trimmed();
         }
-        const bool skip = path.isEmpty() || path.startsWith(QStringLiteral("file:")) || path.startsWith(QStringLiteral("http:"))
-            || path.startsWith(QStringLiteral("https:")) || path.startsWith(QStringLiteral("qrc:"))
-            || path.startsWith(QStringLiteral("data:")) || path.startsWith(QStringLiteral("/"));
-        if (!skip) {
-            const QString abs = QDir(rootAbs).absoluteFilePath(path);
-            path = abs;   // Qt 样式表直接使用本地绝对路径 (file:// URI 可能无法加载)
-            css.replace(start, end - start, QStringLiteral("\"") + path + QStringLiteral("\""));
-            pos = start + path.size() + 2;
+        bool reject = path.isEmpty() || path.contains(QLatin1Char('\\')) || path.contains(QLatin1Char(':'))
+            || path.startsWith(QStringLiteral("//"));
+        if (!reject) {
+            if (path.startsWith(QStringLiteral("${PLUGIN_DIR}"))) path = path.mid(13);
+            else if (path.startsWith(QStringLiteral("$PLUGIN_DIR"))) path = path.mid(11);
+            else if (path.startsWith(QLatin1Char('/'))) reject = true;
+            while (path.startsWith(QLatin1Char('/'))) path.remove(0, 1);
+            if (path.isEmpty() || path.contains(QStringLiteral(".."))
+                || path.contains(QStringLiteral("%2e"), Qt::CaseInsensitive)) reject = true;
+        }
+        QString abs;
+        if (!reject) {
+            abs = QDir::cleanPath(rootAbs + QLatin1Char('/') + path);
+            if (abs == rootAbs || !abs.startsWith(rootAbs + QLatin1Char('/'))) reject = true;
+        }
+        if (!reject) {
+            css.replace(start, end - start, QStringLiteral("\"") + abs + QStringLiteral("\""));
+            pos = start + abs.size() + 2;
         } else {
-            pos = end + 1;
+            // 越界或外部资源 (file:/http:/data:/绝对路径/..) 一律清空, 不允许样式表加载插件根目录之外的内容
+            css.replace(startUrl, end + 1 - startUrl, QStringLiteral("url(\"\")"));
+            pos = startUrl + 7;
         }
     }
     return css;
@@ -689,9 +723,9 @@ QStringList ps::pluginSearchDirs() {
         for (const QString& d : env.split(QDir::listSeparator(), Qt::SkipEmptyParts)) add(d);
     }
     add(pluginUserDir());
+    // 只信任程序自身所在目录及其上级 (安装/仓库布局); 不搜索当前工作目录, 与插件文档一致
     QStringList bases;
     bases.append(QCoreApplication::applicationDirPath());
-    bases.append(QDir::currentPath());
     for (const QString& base : bases) {
         QDir d(base);
         for (int up = 0; up < 7; ++up) {
@@ -1127,6 +1161,9 @@ void ps::translateWidgets(QWidget* root) {
     if (!root) return;
     if (!root->windowTitle().isEmpty()) root->setWindowTitle(tr(root->windowTitle()));
     for (QLabel* l : root->findChildren<QLabel*>()) {
+        if (l->objectName() == QLatin1String("speciesLegend")) continue;   // 由程序用已翻译名称拼装富文本
+        // 翻译是纯文本: 默认 AutoText 会把 <img>/<a> 等解析为富文本, 统一改为 PlainText
+        if (l->textFormat() == Qt::AutoText) l->setTextFormat(Qt::PlainText);
         const QString t = l->text();
         if (!t.isEmpty()) l->setText(tr(t));
     }
@@ -1188,15 +1225,32 @@ void ps::applyUnifiedUi(QWidget* window) {
 bool ps::refreshPlugins() {
     g.errors.clear();
     g.valid.clear();
-    const QString cache = pluginCacheDir();
+    // 每次进程使用独立的 0700 缓存目录, 避免多实例并发互删缓存与符号链接竞争
+    const QString baseCache = pluginCacheDir();
+    QDir().mkpath(baseCache);
+    static QString instanceCache;
+    if (instanceCache.isEmpty()) {
+        instanceCache = baseCache + QStringLiteral("/run-")
+            + QString::number(QCoreApplication::applicationPid()) + QStringLiteral("-")
+            + QString::number(QRandomGenerator::global()->generate(), 16);
+    }
+    const QString cache = instanceCache;
     QDir(cache).removeRecursively();
     QDir().mkpath(cache);
+    QFile::setPermissions(cache, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     QSet<QString> seenIds;
     int cacheIndex = 0;
+    constexpr int MAX_SCAN_ENTRIES = 256;
+    int scannedEntries = 0;
     for (const QString& dirPath : pluginSearchDirs()) {
         QDir dir(dirPath);
         const QFileInfoList zips = dir.entryInfoList(QStringList() << QStringLiteral("*.zip"), QDir::Files, QDir::Name);
         for (const QFileInfo& zi : zips) {
+            if (scannedEntries >= MAX_SCAN_ENTRIES) {
+                g.errors.append(QStringLiteral("插件扫描数量超过上限 (") + QString::number(MAX_SCAN_ENTRIES) + QStringLiteral("), 已忽略剩余条目"));
+                break;
+            }
+            ++scannedEntries;
             const QString abs = zi.absoluteFilePath();
             const QString key = QCryptographicHash::hash(abs.toUtf8(), QCryptographicHash::Sha1).toHex().left(10);
             const QString dest = cache + QStringLiteral("/") + key + QStringLiteral("-") + QString::number(cacheIndex++);
@@ -1216,6 +1270,8 @@ bool ps::refreshPlugins() {
         }
         const QFileInfoList subdirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
         for (const QFileInfo& si : subdirs) {
+            if (scannedEntries >= MAX_SCAN_ENTRIES) break;
+            ++scannedEntries;
             const QString subAbs = si.absoluteFilePath();
             if (!QFileInfo::exists(subAbs + QStringLiteral("/meta.json"))) continue;
             ps::PluginInfo info;
@@ -1246,32 +1302,46 @@ bool ps::refreshPlugins() {
 }
 
 bool ps::importPluginZip(const QString& zipPath, QString* error) {
-    if (!QFileInfo(zipPath).isFile()) {
+    constexpr qint64 MAX_ZIP_BYTES = 128LL * 1024 * 1024;
+    // 只打开源文件一次: 校验/解析/写入都用同一份内存数据, 避免校验后源文件被替换 (TOCTOU)
+    QFile src(zipPath);
+    if (!src.open(QIODevice::ReadOnly)) {
         if (error) *error = QStringLiteral("找不到文件: ") + zipPath;
         return false;
     }
-    const QString cache = pluginCacheDir();
-    QDir().mkpath(cache);
-    const QString tmp = cache + QStringLiteral("/import-tmp");
-    QDir(tmp).removeRecursively();
-    QString e;
-    if (!extractZip(zipPath, tmp, &e)) { if (error) *error = e; return false; }
-    ps::PluginInfo info;
-    if (!parsePluginDir(tmp, zipPath, &info, &e)) { if (error) *error = e; return false; }
-    QDir().mkpath(pluginUserDir());
-    const QString target = pluginUserDir() + QStringLiteral("/") + info.id + QStringLiteral(".zip");
-    const QString tmpTarget = target + QStringLiteral(".new");
-    QFile::remove(tmpTarget);
-    if (!QFile::copy(zipPath, tmpTarget)) {
-        if (error) *error = QStringLiteral("无法复制插件到用户插件目录");
+    if (src.size() > MAX_ZIP_BYTES) {
+        if (error) *error = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
         return false;
     }
-    QFile::remove(target);
-    if (!QFile::rename(tmpTarget, target)) {
+    const QByteArray data = src.readAll();
+    if (data.size() > MAX_ZIP_BYTES) {
+        if (error) *error = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
+        return false;
+    }
+    QString pluginId;
+    {
+        QTemporaryDir tmp;
+        if (!tmp.isValid()) {
+            if (error) *error = QStringLiteral("无法创建临时解包目录");
+            return false;
+        }
+        QString e;
+        if (!extractZipData(data, tmp.path(), &e)) { if (error) *error = e; return false; }
+        ps::PluginInfo info;
+        if (!parsePluginDir(tmp.path(), zipPath, &info, &e)) { if (error) *error = e; return false; }
+        pluginId = info.id;
+    }
+    QDir().mkpath(pluginUserDir());
+    const QString target = pluginUserDir() + QStringLiteral("/") + pluginId + QStringLiteral(".zip");
+    QSaveFile out(target);
+    if (!out.open(QIODevice::WriteOnly)) {
         if (error) *error = QStringLiteral("无法写入用户插件目录") + QStringLiteral(": ") + target;
         return false;
     }
-    QDir(tmp).removeRecursively();
+    if (out.write(data) != data.size() || !out.commit()) {
+        if (error) *error = QStringLiteral("无法写入用户插件目录") + QStringLiteral(": ") + target;
+        return false;
+    }
     refreshPlugins();
     return true;
 }

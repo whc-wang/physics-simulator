@@ -174,8 +174,9 @@ CPU 引擎与 GPU 引擎共用同一套 `sim::` 接口、物理参数与 NBSV v4
 - **Web 部署加固**：`index.html` 增加最小权限 CSP（`script-src 'self' 'wasm-unsafe-eval'`，
   禁止内联脚本/外部连接/object）；移除内联调试脚本与 `window.__dbg`；顶层/加载错误界面仅显示
   通用提示，详细信息只写控制台。`build.sh` 同时生成 `wasm/nbody.wasm.sha384`，`main.js` 用
-  SubtleCrypto 校验 SHA-384 后才实例化 wasm（localhost/HTTPS 安全上下文）；公网部署仍建议 HTTPS
-  与响应头固定该清单/资源。
+  SubtleCrypto 校验 SHA-384 后才实例化 wasm（localhost/HTTPS 安全上下文）。注意：清单与 wasm
+  同源，只能发现传输/部署损坏，不能防同源篡改；公网部署应使用 HTTPS 并通过响应头/独立可信渠道
+  固定该清单与资源。
 - **CLI 数值解析**：`--nebula/--universe` 先 `strtod` 校验有限与范围再 `llround`（杜绝 `lround`
   整数溢出 UB）；`--add` 校验 `[0,1e8]` 并分块生成、受引擎剩余容量钳制，不再一次性大分配
   `bad_alloc`。

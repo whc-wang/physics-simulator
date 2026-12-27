@@ -328,6 +328,13 @@ private:
     QColor m_border;
 };
 
+// 消息框统一使用纯文本, 避免翻译/插件元数据中的标签被解析为富文本
+void showPlainMessage(QWidget* parent, QMessageBox::Icon icon, const QString& title, const QString& text) {
+    QMessageBox box(icon, title, text, QMessageBox::Ok, parent);
+    box.setTextFormat(Qt::PlainText);
+    box.exec();
+}
+
 class PluginDialog : public QDialog {
 
 
@@ -449,6 +456,7 @@ public:
 
 private:
     void retranslate() {
+        for (QLabel* l : findChildren<QLabel*>()) l->setTextFormat(Qt::PlainText);
         setWindowTitle(ps::tr(QString::fromUtf8("插件管理")));
         m_title->setText(ps::tr(QString::fromUtf8("插件管理")));
         m_langTitle->setText(ps::tr(QString::fromUtf8("语言插件")));
@@ -596,12 +604,12 @@ private:
         if (path.isEmpty()) return;
         QString err;
         if (!ps::importPluginZip(path, &err)) {
-            QMessageBox::warning(this, ps::tr(QString::fromUtf8("导入失败")), err);
+            showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("导入失败")), err);
             return;
         }
         retranslate();
         if (m_onChanged) m_onChanged();
-        QMessageBox::information(this, ps::tr(QString::fromUtf8("导入成功")),
+        showPlainMessage(this, QMessageBox::Information, ps::tr(QString::fromUtf8("导入成功")),
             ps::tr(QString::fromUtf8("插件已导入并加载，请在列表中选择以启用。")));
     }
 
@@ -892,59 +900,95 @@ private:
         }
     }
 
-    // 运行 CPU 引擎的 --autotune, 解析最快线程数并写入并行线程设置。
+    // 运行 CPU 引擎的 --autotune (异步, 不阻塞界面), 解析最快线程数并写入并行线程设置。
     void onAutoTest(const QString& id) {
-        for (Card& c : m_cards) {
-            if (c.id != id) continue;
-            const QString exe = programBinaryForEngine(id, QStringLiteral("cpu"));
-            if (exe.isEmpty()) {
-                QMessageBox::warning(this, ps::tr(QString::fromUtf8("自动测试")),
-                    ps::tr(QString::fromUtf8("未找到 CPU 引擎可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。")));
-                return;
-            }
-            c.testButton->setEnabled(false);
-            c.testButton->setText(ps::tr(QString::fromUtf8("测试中…")));
-            QApplication::setOverrideCursor(Qt::WaitCursor);
-            QProcess proc;
-            proc.start(exe, QStringList() << QStringLiteral("--autotune"));
-            const bool finished = proc.waitForFinished(120000);
-            QApplication::restoreOverrideCursor();
-            c.testButton->setEnabled(true);
-            c.testButton->setText(ps::tr(QString::fromUtf8("自动测试")));
-            if (!finished || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
-                QString err = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
-                if (err.isEmpty()) err = QString::number(proc.exitCode());
-                QMessageBox::warning(this, ps::tr(QString::fromUtf8("自动测试")),
-                    ps::tr(QString::fromUtf8("自动测试失败：%1")).arg(err));
-                return;
-            }
-            int best = 0;
-            const QString out = QString::fromLocal8Bit(proc.readAllStandardOutput());
-            for (const QString& line : out.split(QLatin1Char('\n'))) {
-                const QString key = QStringLiteral("CPU_AUTOTUNE_THREADS=");
-                if (line.trimmed().startsWith(key)) {
-                    bool ok = false;
-                    const int v = line.trimmed().mid(key.size()).toInt(&ok);
-                    if (ok) best = v;
-                }
-            }
-            if (best < 1) {
-                QMessageBox::warning(this, ps::tr(QString::fromUtf8("自动测试")),
-                    ps::tr(QString::fromUtf8("自动测试失败：未获得有效结果")));
-                return;
-            }
-            best = qBound(1, best, c.threads->maximum());
-            {
-                const QSignalBlocker b(c.threads);
-                c.threads->setValue(best);
-            }
-            LaunchSettings s;
-            s.engine = c.engine->currentData().toString();
-            if (s.engine.isEmpty()) s.engine = QStringLiteral("gpu");
-            s.threads = best;
-            saveLaunchSettings(id, s);
+        Card* card = nullptr;
+        for (Card& c : m_cards) if (c.id == id) { card = &c; break; }
+        if (!card) return;
+        const QString exe = programBinaryForEngine(id, QStringLiteral("cpu"));
+        if (exe.isEmpty()) {
+            showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("自动测试")),
+                ps::tr(QString::fromUtf8("未找到 CPU 引擎可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。")));
             return;
         }
+        card->testButton->setEnabled(false);
+        card->testButton->setText(ps::tr(QString::fromUtf8("测试中…")));
+        auto* proc = new QProcess(this);
+        auto restoreCard = [this, id]() {
+            for (Card& c : m_cards) {
+                if (c.id != id) continue;
+                const bool cpu = c.engine->currentData().toString() == QLatin1String("cpu");
+                const bool cpuOk = !programBinaryForEngine(id, QStringLiteral("cpu")).isEmpty();
+                c.testButton->setEnabled(cpu && cpuOk);
+                c.testButton->setText(ps::tr(QString::fromUtf8("自动测试")));
+                return;
+            }
+        };
+        QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, id, proc, restoreCard](int code, QProcess::ExitStatus st) {
+                if (proc->property("handled").toBool()) { proc->deleteLater(); return; }
+                proc->setProperty("handled", true);
+                const bool timedOut = proc->property("timedOut").toBool();
+                const QByteArray errOut = proc->readAllStandardError();
+                const QByteArray stdOut = proc->readAllStandardOutput();
+                restoreCard();
+                if (timedOut || st != QProcess::NormalExit || code != 0) {
+                    QString err = QString::fromLocal8Bit(errOut).trimmed();
+                    if (timedOut) err = ps::tr(QString::fromUtf8("测试超时"));
+                    if (err.isEmpty()) err = QString::number(code);
+                    showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("自动测试")),
+                        ps::tr(QString::fromUtf8("自动测试失败：%1")).arg(err));
+                    proc->deleteLater();
+                    return;
+                }
+                int best = 0;
+                const QString out = QString::fromLocal8Bit(stdOut);
+                for (const QString& line : out.split(QLatin1Char('\n'))) {
+                    const QString key = QStringLiteral("CPU_AUTOTUNE_THREADS=");
+                    if (line.trimmed().startsWith(key)) {
+                        bool ok = false;
+                        const int v = line.trimmed().mid(key.size()).toInt(&ok);
+                        if (ok) best = v;
+                    }
+                }
+                if (best < 1) {
+                    showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("自动测试")),
+                        ps::tr(QString::fromUtf8("自动测试失败：未获得有效结果")));
+                    proc->deleteLater();
+                    return;
+                }
+                for (Card& c : m_cards) {
+                    if (c.id != id) continue;
+                    best = qBound(1, best, c.threads->maximum());
+                    {
+                        const QSignalBlocker b(c.threads);
+                        c.threads->setValue(best);
+                    }
+                    LaunchSettings s;
+                    s.engine = c.engine->currentData().toString();
+                    if (s.engine.isEmpty()) s.engine = QStringLiteral("gpu");
+                    s.threads = best;
+                    saveLaunchSettings(id, s);
+                    break;
+                }
+                proc->deleteLater();
+            });
+        QObject::connect(proc, &QProcess::errorOccurred, this,
+            [this, proc, restoreCard](QProcess::ProcessError e) {
+                if (e != QProcess::FailedToStart || proc->property("handled").toBool()) return;
+                proc->setProperty("handled", true);
+                restoreCard();
+                showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("自动测试")),
+                    ps::tr(QString::fromUtf8("自动测试失败：%1")).arg(proc->errorString()));
+                proc->deleteLater();
+            });
+        QTimer::singleShot(30000, proc, [proc]() {
+            if (proc->state() != QProcess::NotRunning) {
+                proc->setProperty("timedOut", true);
+                proc->kill();
+            }
+        });
+        proc->start(exe, QStringList() << QStringLiteral("--autotune"));
     }
 
     void refreshLogo() {
@@ -963,12 +1007,12 @@ private:
         const QString name = def ? ps::tr(def->name) : id;
         const ProgramStart start = resolveProgramStart(id);
         if (start.exe.isEmpty()) {
-            QMessageBox::warning(this, ps::tr(QString::fromUtf8("未找到程序")),
+            showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("未找到程序")),
                 ps::tr(QString::fromUtf8("未找到 %1 的可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。")).arg(name));
             return;
         }
         if (!QProcess::startDetached(start.exe, start.args, QFileInfo(start.exe).absolutePath())) {
-            QMessageBox::warning(this, ps::tr(QString::fromUtf8("启动失败")),
+            showPlainMessage(this, QMessageBox::Warning, ps::tr(QString::fromUtf8("启动失败")),
                 ps::tr(QString::fromUtf8("无法启动 %1：\n%2")).arg(name, start.exe));
         }
     }
@@ -1029,15 +1073,15 @@ void printList() {
     QString lang = activeLanguageName();
     if (lang.isEmpty()) lang = QString::fromUtf8("简体中文(内置)");
     if (ps::languageIsAuto()) lang += QString::fromUtf8(" (自动)");
-    out << QString::fromUtf8("语言: ") << lang << QStringLiteral(" [") << ps::languageSelection()
-        << QString::fromUtf8("] (系统检测: ") << ps::systemLanguageId() << QStringLiteral(")\n");
+    out << QString::fromUtf8("语言: ") << terminalSafe(lang) << QStringLiteral(" [") << terminalSafe(ps::languageSelection())
+        << QString::fromUtf8("] (系统检测: ") << terminalSafe(ps::systemLanguageId()) << QStringLiteral(")\n");
     const QString theme = activeUiName();
-    out << QString::fromUtf8("主题: ") << (theme.isEmpty() ? QString::fromUtf8("基础主题") : theme)
-        << QStringLiteral(" [") << (ps::activeUiId().isEmpty() ? QStringLiteral("builtin") : ps::activeUiId())
+    out << QString::fromUtf8("主题: ") << (theme.isEmpty() ? QString::fromUtf8("基础主题") : terminalSafe(theme))
+        << QStringLiteral(" [") << (ps::activeUiId().isEmpty() ? QStringLiteral("builtin") : terminalSafe(ps::activeUiId()))
         << QStringLiteral("]\n");
     QString fontName = ps::effectiveFontFamily();
     if (fontName.isEmpty() || fontName == ps::systemFontFamily()) fontName = QString::fromUtf8("系统默认");
-    out << QString::fromUtf8("字体: ") << fontName << QStringLiteral(" [") << ps::fontSelection() << QStringLiteral("]\n");
+    out << QString::fromUtf8("字体: ") << terminalSafe(fontName) << QStringLiteral(" [") << terminalSafe(ps::fontSelection()) << QStringLiteral("]\n");
     out.flush();
 }
 

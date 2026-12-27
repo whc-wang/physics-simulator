@@ -135,6 +135,10 @@ pub extern "C" fn pb_ptr() -> *const f32 {
 
 #[no_mangle]
 pub extern "C" fn add_body(x: f32, y: f32, vx: f32, vy: f32, m: f32) -> i32 {
+    if !x.is_finite() || !y.is_finite() || !vx.is_finite() || !vy.is_finite()
+        || !m.is_finite() || m <= 0.0 {
+        return -1;
+    }
     unsafe {
         if N >= CAP {
             return -1;
@@ -200,6 +204,9 @@ pub extern "C" fn zero_momentum() {
 // 删除飞出边界的天体, 防止数量无限膨胀
 #[no_mangle]
 pub extern "C" fn remove_outside(bound: f32) {
+    if !bound.is_finite() || bound <= 0.0 {
+        return;
+    }
     unsafe {
         let mut i = 0;
         while i < N {
@@ -567,6 +574,10 @@ fn collide() {
 // 推进一步 (半隐式欧拉), 步进前后各做一次碰撞合并
 #[no_mangle]
 pub extern "C" fn step(dt: f32, g: f32, eps: f32) {
+    if !dt.is_finite() || dt <= 0.0 || !g.is_finite() || g < 0.0
+        || !eps.is_finite() || eps <= 0.0 {
+        return;
+    }
     unsafe {
         collide();
         let n = N;
@@ -663,6 +674,11 @@ pub extern "C" fn preview(
     g: f32,
     eps: f32,
 ) -> u32 {
+    if !x0.is_finite() || !y0.is_finite() || !vx0.is_finite() || !vy0.is_finite()
+        || !dt.is_finite() || dt <= 0.0 || !g.is_finite() || g < 0.0
+        || !eps.is_finite() || eps <= 0.0 {
+        return 0;
+    }
     unsafe {
         let n = N;
         PNC = 0;

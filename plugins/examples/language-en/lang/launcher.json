@@ -67,6 +67,7 @@
   "立即运行 CPU 线程自动测试，并将最快线程数保存到并行线程设置。": "Run the CPU thread auto-test now and save the fastest thread count to the parallel threads setting.",
   "未找到 CPU 引擎可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。": "CPU engine executable not found.\n\nRun ./build.sh in the repository root to build all programs.",
   "测试中…": "Testing…",
+  "测试超时": "Test timed out",
   "自动测试失败：%1": "Auto-test failed: %1",
   "自动测试失败：未获得有效结果": "Auto-test failed: no valid result"
 }

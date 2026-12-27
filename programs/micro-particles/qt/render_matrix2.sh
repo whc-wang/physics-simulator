@@ -6,9 +6,10 @@ QT_DIR=${QT_DIR:-$(cd "$(dirname "$0")" && pwd)}
 cd "$QT_DIR" || { echo "error: QT_DIR not found: $QT_DIR" >&2; exit 1; }
 [[ -x ./micro-particles ]] || { echo "error: $QT_DIR/micro-particles missing or not executable (run qt/build.sh)" >&2; exit 1; }
 N=${1:-100000}; SECS=${2:-4}
-LOG=/tmp/qt_render_$N.log
-
-exec 9>/tmp/qt_matrix.lock; flock -n 9 || { echo "error: another render_matrix2 is running" >&2; exit 1; }
+LOG=$(mktemp "${TMPDIR:-/tmp}/qt_render_${N}.XXXXXX.log")
+LOCK_DIR="${XDG_RUNTIME_DIR:-$HOME/.cache}/physics-simulator"
+mkdir -p "$LOCK_DIR" && chmod 700 "$LOCK_DIR" 2>/dev/null || true
+exec 9>"$LOCK_DIR/qt_matrix.lock"; flock -n 9 || { echo "error: another render_matrix2 is running" >&2; exit 1; }
 : > "$LOG"
 run() {
   local tag="$1"; shift

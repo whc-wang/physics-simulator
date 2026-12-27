@@ -1928,12 +1928,19 @@ static void print_help() {
 
 // 用另一个二进制替换当前进程 (execv)。exec 会销毁本进程的 GL/CUDA 上下文,
 // 内核回收显存, 无需手动清理。失败 (返回) 时弹框提示。
+// 消息框统一使用纯文本, 避免翻译中的标签被解析为富文本
+static void showPlainMessage(QWidget* parent, QMessageBox::Icon icon, const QString& title, const QString& text) {
+  QMessageBox box(icon, title, text, QMessageBox::Ok, parent);
+  box.setTextFormat(Qt::PlainText);
+  box.exec();
+}
+
 static bool relaunchAs(const char* binName) {
   // 保持当前引擎: CPU 进程切到 CPU 变体, GPU 进程切到 GPU 变体
   const QString exe = ps::findProgramBinaryVariant(QString::fromUtf8(binName),
       sim::cpu_engine() ? QStringLiteral("cpu") : QString());
   if (!QFile::exists(exe)) {
-    QMessageBox::warning(nullptr, ps::tr(QString::fromUtf8("切换程序")),
+    showPlainMessage(nullptr, QMessageBox::Warning, ps::tr(QString::fromUtf8("切换程序")),
         ps::tr(QString::fromUtf8("未找到 %1。\n\n请在仓库根目录运行 ./build.sh 构建两个子程序。"))
             .arg(QString::fromUtf8(binName)));
     return false;
@@ -1953,7 +1960,7 @@ static bool relaunchAs(const char* binName) {
   execv(av[0], av.data());
   const int e = errno;
   perror("execv");
-  QMessageBox::critical(nullptr, ps::tr(QString::fromUtf8("切换程序")),
+  showPlainMessage(nullptr, QMessageBox::Critical, ps::tr(QString::fromUtf8("切换程序")),
       ps::tr(QString::fromUtf8("启动 %1 失败: %2")).arg(exe, QString::fromLocal8Bit(strerror(e))));
   return false;
 }
@@ -2007,17 +2014,48 @@ int main(int argc, char** argv) {
 
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") || !strcmp(argv[i], "-?")) { print_help(); return 0; }
-    if (!strcmp(argv[i], "--bench") && i + 2 < argc) { g_bench = true; g_benchN = atoi(argv[i+1]); g_benchSecs = atof(argv[i+2]); }
+    if (!strcmp(argv[i], "--bench")) {
+      if (i + 2 >= argc) { fprintf(stderr, "error: --bench N 秒 需要两个参数\n"); return 1; }
+      double nv = 0, sv = 0;
+      if (!parse_bounded_arg(argv[i+1], 1.0, 1.0e9, nv) || nv != (double)(long long)nv) {
+        fprintf(stderr, "error: --bench N 需为 [1, 1e9] 内整数\n"); return 1;
+      }
+      if (!parse_bounded_arg(argv[i+2], 0.01, 3600.0, sv)) {
+        fprintf(stderr, "error: --bench 秒 需为 [0.01, 3600] 内有限数\n"); return 1;
+      }
+      g_bench = true; g_benchN = (int)nv; g_benchSecs = sv;
+      i += 2;
+    }
     if (!strcmp(argv[i], "--staging")) g_staging = true;
     if (!strcmp(argv[i], "--sprite")) g_analytic = false;
-    if (!strcmp(argv[i], "--quad") && i + 1 < argc) g_quad_scale = (float)atof(argv[i+1]);
-    if (!strcmp(argv[i], "--rscale") && i + 1 < argc) g_rscale = (float)atof(argv[i+1]);
-    if (!strcmp(argv[i], "--zoom") && i + 1 < argc) g_benchZoom = (float)atof(argv[i+1]);
+    if (!strcmp(argv[i], "--quad")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --quad 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], 0.0, 64.0, v)) { fprintf(stderr, "error: --quad 需为 [0, 64] 内有限数\n"); return 1; }
+      g_quad_scale = (float)v; ++i;
+    }
+    if (!strcmp(argv[i], "--rscale")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --rscale 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], 0.1, 4.0, v)) { fprintf(stderr, "error: --rscale 需为 [0.1, 4] 内有限数\n"); return 1; }
+      g_rscale = (float)v; ++i;
+    }
+    if (!strcmp(argv[i], "--zoom")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --zoom 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], 0.01, 1000.0, v)) { fprintf(stderr, "error: --zoom 需为 [0.01, 1000] 内有限数\n"); return 1; }
+      g_benchZoom = (float)v; ++i;
+    }
     if (!strcmp(argv[i], "--nocull")) g_cull = false;
     if (!strcmp(argv[i], "--oldglow")) g_oldglow = true;
     if (!strcmp(argv[i], "--nophys")) g_nophys = true;
     if (!strcmp(argv[i], "--png") && i + 1 < argc) g_png = argv[++i];
-    if (!strcmp(argv[i], "--preset") && i + 1 < argc) g_preset = atoi(argv[i+1]);
+    if (!strcmp(argv[i], "--preset")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --preset 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], 0.0, 5.0, v) || v != (double)(long long)v) { fprintf(stderr, "error: --preset 需为 0~5 的整数\n"); return 1; }
+      g_preset = (int)v; ++i;
+    }
     if (!strcmp(argv[i], "--add") && i + 1 < argc) {
       double v = 0;
       if (!parse_bounded_arg(argv[i+1], 0.0, 1.0e8, v)) {
@@ -2030,7 +2068,12 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--invert-pan")) g_invertpan = true;
     if (!strcmp(argv[i], "--no-autospeed")) g_noautospeed = true;
     if (!strcmp(argv[i], "--light-merge")) g_lightmerge = true;
-    if (!strcmp(argv[i], "--rho") && i + 1 < argc) g_rho = (float)atof(argv[i+1]);
+    if (!strcmp(argv[i], "--rho")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --rho 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], RHO_MIN, RHO_MAX, v)) { fprintf(stderr, "error: --rho 需为 [0.01, 100] 内有限数\n"); return 1; }
+      g_rho = (float)v; ++i;
+    }
     if (!strcmp(argv[i], "--nebula") && i + 1 < argc) {
       double v = 0;
       if (!parse_bounded_arg(argv[i+1], 0.0, 1.0e9, v)) {
@@ -2046,8 +2089,18 @@ int main(int argc, char** argv) {
       g_universeN = (int)llround(v); // 宇宙预设粒子数
     }
     if (!strcmp(argv[i], "--no-window")) g_nowindow = true;
-    if (!strcmp(argv[i], "--save") && i + 1 < argc) g_saveAt = atof(argv[i+1]);
-    if (!strcmp(argv[i], "--loop-save") && i + 1 < argc) g_loopSave = atof(argv[i+1]);
+    if (!strcmp(argv[i], "--save")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --save 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], 1e-6, 1e9, v)) { fprintf(stderr, "error: --save 需为 (0, 1e9] 内有限数\n"); return 1; }
+      g_saveAt = v; ++i;
+    }
+    if (!strcmp(argv[i], "--loop-save")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --loop-save 需要参数\n"); return 1; }
+      double v = 0;
+      if (!parse_bounded_arg(argv[i+1], 1e-6, 1e9, v)) { fprintf(stderr, "error: --loop-save 需为 (0, 1e9] 内有限数\n"); return 1; }
+      g_loopSave = v; ++i;
+    }
     if (!strcmp(argv[i], "--stdout")) g_stdout = true;
     if (!strcmp(argv[i], "--autotune")) g_autotune = true;
     if (!strcmp(argv[i], "--threads")) {
@@ -2084,8 +2137,10 @@ int main(int argc, char** argv) {
   int capN = g_bench ? std::min<long long>(g_benchN, g_nebulaMax)
            : g_nowindow ? std::min<long long>(std::max(std::max((long long)g_nebulaN, (long long)g_universeN), 65536LL), g_nebulaMax)
            : (long long)g_nebulaMax;
-  if (g_bench && (long long)g_benchN > g_nebulaMax)
+  if (g_bench && (long long)g_benchN > g_nebulaMax) {
     fprintf(stderr, "warning: --bench %d 超过引擎上限 %lld, 已钳制\n", g_benchN, g_nebulaMax);
+    g_benchN = (int)g_nebulaMax;
+  }
   sim::init((int)capN);
   dbg_phase("sim-init");
   if (g_cpuThreadsAuto) sim::set_cpu_auto_threads(true);
@@ -2506,14 +2561,22 @@ int main(int argc, char** argv) {
     g_restoringParams = false;
   };
 
-  // 图例: 7 种粒子颜色
+  // 图例: 7 种粒子颜色。富文本由程序拼装, 翻译仅提供纯文本名称并做 HTML 转义。
   auto* legend = new QLabel(panel);
+  legend->setObjectName(QStringLiteral("speciesLegend"));
   legend->setTextFormat(Qt::RichText);
-  legend->setText(ps::tr(QString::fromUtf8(
-      "<span style='color:#ff4d40'>●上夸克 u</span> <span style='color:#4d8cff'>●下夸克 d</span> "
-      "<span style='color:#4dfff2'>●电子 e⁻</span> <span style='color:#ffe64d'>●正电子 e⁺</span><br>"
-      "<span style='color:#ffffff'>●光子 γ</span> <span style='color:#59ff73'>●胶子 g</span> "
-      "<span style='color:#bf99ff'>●中微子 ν</span>")));
+  auto legendSpan = [](const char* color, const QString& name) {
+    return QStringLiteral("<span style='color:%1'>●%2</span>")
+        .arg(QString::fromLatin1(color), name.toHtmlEscaped());
+  };
+  legend->setText(
+      legendSpan("#ff4d40", ps::tr(QString::fromUtf8("上夸克 u"))) + QStringLiteral(" ")
+      + legendSpan("#4d8cff", ps::tr(QString::fromUtf8("下夸克 d"))) + QStringLiteral(" ")
+      + legendSpan("#4dfff2", ps::tr(QString::fromUtf8("电子 e-"))) + QStringLiteral(" ")
+      + legendSpan("#ffe64d", ps::tr(QString::fromUtf8("正电子 e+"))) + QStringLiteral("<br>")
+      + legendSpan("#ffffff", ps::tr(QString::fromUtf8("光子 γ"))) + QStringLiteral(" ")
+      + legendSpan("#59ff73", ps::tr(QString::fromUtf8("胶子 g"))) + QStringLiteral(" ")
+      + legendSpan("#bf99ff", ps::tr(QString::fromUtf8("中微子 ν"))));
   legend->setObjectName(QStringLiteral("legendLabel"));
   legend->setWordWrap(true);
   pv->addWidget(legend);
@@ -2627,16 +2690,19 @@ int main(int argc, char** argv) {
     win.show();
     // 等 GL 初始化完成后布置天体
     QTimer::singleShot(300, [&]() {
-      std::vector<float> x, y, vx, vy, m;
-      int n = g_benchN;
-      int r = (int)ceilf(sqrtf((float)n));
-      for (int i = 0; i < n; i++) {   // 太阳系式盘面 (密度可调)
-        double a = urand() * 6.283185, rr = 0.25 + 0.65 * sqrt(urand());
-        x.push_back((float)(rr * cos(a))); y.push_back((float)(rr * sin(a)));
-        vx.push_back(0); vy.push_back(0); m.push_back(0.4f + 1.6f * (float)urand());
+      // 分块生成并受引擎容量钳制: 大 N 不再一次性分配 5×N×4B 主机内存
+      const int n = std::min(g_benchN, sim::max_bodies());
+      constexpr int CH = 65536;
+      std::vector<float> x(CH), y(CH), vx(CH), vy(CH), m(CH);
+      for (int base = 0; base < n; base += CH) {
+        const int cnt = std::min(CH, n - base);
+        for (int i = 0; i < cnt; i++) {   // 太阳系式盘面 (密度可调)
+          double a = urand() * 6.283185, rr = 0.25 + 0.65 * sqrt(urand());
+          x[i] = (float)(rr * cos(a)); y[i] = (float)(rr * sin(a));
+          vx[i] = 0; vy[i] = 0; m[i] = 0.4f + 1.6f * (float)urand();
+        }
+        sim::add_bodies(x.data(), y.data(), vx.data(), vy.data(), m.data(), cnt);
       }
-      (void)r;
-      sim::add_bodies(x.data(), y.data(), vx.data(), vy.data(), m.data(), n);
       P.zoom = g_benchZoom; P.fade = 0.12f; P.bound = 30.f;
     });
   } else if (!g_nowindow) {

@@ -17,8 +17,14 @@ if [[ -z "${ARCH:-}" ]]; then
   fi
 fi
 ARCH=${ARCH:-sm_86}
-OUT=${OUT:-/tmp/nbody_merge_tests}
-mkdir -p "$OUT"
+AUTO_OUT=0
+if [[ -z "${OUT:-}" ]]; then
+  OUT=$(mktemp -d "${TMPDIR:-/tmp}/nbody_merge_tests.XXXXXX")
+  AUTO_OUT=1
+else
+  mkdir -p "$OUT"
+fi
+trap '[[ "$AUTO_OUT" == 1 ]] && rm -rf "$OUT"' EXIT
 
 build() {
   echo "=== 编译 $1 (nvcc=$NVCC arch=$ARCH) ==="

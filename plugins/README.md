@@ -20,7 +20,7 @@ Web 版保留原有 Web 界面，不加载 Qt 插件。
   3. 从程序所在目录逐级向上查找的 `plugins/dist/` 与 `plugins/`。
 - 搜索目录中的 `*.zip` 会被解包读取；也支持把「顶层有 meta.json 的目录」直接放入搜索目录（便于开发调试）。
 - **同一 `id` 只保留优先级最高的一份**（高优先级目录先被扫描）。
-- 每个 zip 会解压到 `~/.cache/physics-simulator/plugins/`，每次重新扫描都会重建缓存。
+- 每个 zip 会解压到 `~/.cache/physics-simulator/plugins/run-<pid>-<rand>/`（每个进程独立的 0700 目录），重新扫描只重建本进程的缓存，不会影响其他实例。
 - 插件 zip 限制：不支持加密与 ZIP64；最多 1000 个条目、解压后总大小 ≤ 64 MiB、单文件 ≤ 32 MiB。
 
 ## 插件包结构
@@ -232,10 +232,12 @@ UI 插件的作用分为三层：**配色/渐变**、**字体**由 `meta.json` �
 `QWidget`、`QLabel`、`QPushButton`、`QSlider`、`QCheckBox`、`QListWidget`、`QLineEdit`、`QComboBox`、`QSpinBox`、`QDoubleSpinBox`、`QMenu`、`QToolTip`、`QDialog`、`QSplitter`、`QScrollBar` 等；
 项目自定义对象名包括：`launcherRoot`、`programWindow`、`pluginDialog`、`sideScroll`、`sidePanel`、`programCard`、`programIcon`、`launchButton`、`primaryButton`、`chipButton`、`switchButton`、`launcherTitle`、`launcherSubtitle`、`panelTitle`、`sectionTitle`、`programTitle`、`programSubtitle`、`cardEyebrow`、`programDesc`、`programStatus`、`tagChip`、`valueLabel`、`hintLabel`、`statsLabel`、`legendLabel`、`fieldStrong`、`historyList`、`footerInfo`、`dialogTitle`、`dialogSectionTitle`、`dialogHint`、`pluginErrors`。
 
-QSS 中的图片路径支持两种写法：
+QSS 中的图片路径支持两种写法（只能指向插件根目录内的文件）：
 
 - 相对路径：`background-image: url(images/card-glow.png);` 会自动解析到插件根目录；
 - 占位符：`$PLUGIN_DIR/images/logo.png`（或 `${PLUGIN_DIR}`）会替换为插件根目录。
+
+`url()` 中的绝对路径、`..` 越界路径以及 `file:` / `http:` / `https:` / `data:` 等外部资源会被清空，插件样式表不能加载插件目录之外的文件或发起网络请求。
 
 `ui.logo` 会显示在主入口标题左侧，并作为应用窗口图标；未提供 logo 时主入口不显示 logo。
 
