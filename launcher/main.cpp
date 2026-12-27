@@ -86,7 +86,6 @@ QString normalizeProgramId(QString id) {
 struct LaunchSettings {
     QString engine = QStringLiteral("gpu");   // "gpu" 或 "cpu"
     int threads = 1;
-    bool autoThreads = true;
 };
 
 int hostThreadCount() {
@@ -102,7 +101,6 @@ LaunchSettings loadLaunchSettings(const QString& id) {
     const QString e = st.value(QStringLiteral("engine"), QStringLiteral("gpu")).toString().toLower();
     s.engine = (e == QLatin1String("cpu")) ? QStringLiteral("cpu") : QStringLiteral("gpu");
     s.threads = qBound(1, st.value(QStringLiteral("threads"), s.threads).toInt(), 1024);
-    s.autoThreads = st.value(QStringLiteral("autoThreads"), true).toBool();
     return s;
 }
 
@@ -111,7 +109,6 @@ void saveLaunchSettings(const QString& id, const LaunchSettings& s) {
     st.beginGroup(id);
     st.setValue(QStringLiteral("engine"), s.engine);
     st.setValue(QStringLiteral("threads"), s.threads);
-    st.setValue(QStringLiteral("autoThreads"), s.autoThreads);
     st.sync();
 }
 
@@ -119,11 +116,10 @@ QString programBinaryForEngine(const QString& id, const QString& engine) {
     return ps::findProgramBinaryVariant(id, engine == QLatin1String("cpu") ? QStringLiteral("cpu") : QString());
 }
 
-QStringList launchArgumentsForEngine(const QString& engine, int threads, bool autoThreads) {
+QStringList launchArgumentsForEngine(const QString& engine, int threads) {
     QStringList args;
     if (engine == QLatin1String("cpu")) {
-        args << QStringLiteral("--threads")
-             << (autoThreads ? QStringLiteral("auto") : QString::number(qBound(1, threads, 1024)));
+        args << QStringLiteral("--threads") << QString::number(qBound(1, threads, 1024));
     }
     return args;
 }
@@ -145,7 +141,7 @@ ProgramStart resolveProgramStart(const QString& id) {
         if (!altExe.isEmpty()) { engine = alt; exe = altExe; }
     }
     out.exe = exe;
-    out.args = launchArgumentsForEngine(engine, s.threads, s.autoThreads);
+    out.args = launchArgumentsForEngine(engine, s.threads);
     return out;
 }
 
@@ -733,11 +729,12 @@ public:
             c.threads->setRange(1, hostThreadCount());
             c.threads->setValue(hostThreadCount());
             c.threads->setFixedWidth(74);
-            c.autoThreads = new QCheckBox(card);
-            c.autoThreads->setChecked(true);
+            c.testButton = new QPushButton(card);
+            c.testButton->setObjectName(QStringLiteral("chipButton"));
+            c.testButton->setCursor(Qt::PointingHandCursor);
             threadRow->addWidget(c.threadsLabel);
             threadRow->addWidget(c.threads);
-            threadRow->addWidget(c.autoThreads);
+            threadRow->addWidget(c.testButton);
             threadRow->addStretch(1);
             cl->addLayout(threadRow);
             auto* row = new QHBoxLayout();
@@ -762,8 +759,8 @@ public:
                              [this, id = c.id](int) { onCardSettingsChanged(id); });
             QObject::connect(c.threads, QOverload<int>::of(&QSpinBox::valueChanged), this,
                              [this, id = c.id](int) { onCardSettingsChanged(id); });
-            QObject::connect(c.autoThreads, &QCheckBox::toggled, this,
-                             [this, id = c.id](bool) { onCardSettingsChanged(id); });
+            QObject::connect(c.testButton, &QPushButton::clicked, this,
+                             [this, id = c.id]() { onAutoTest(id); });
             m_cards.append(c);
         }
         root->addLayout(cardsLayout);
@@ -797,10 +794,10 @@ public:
             c.button->setText(ps::tr(QString::fromUtf8("启动")));
             c.engineLabel->setText(ps::tr(QString::fromUtf8("引擎")));
             c.threadsLabel->setText(ps::tr(QString::fromUtf8("并行线程")));
-            c.autoThreads->setText(ps::tr(QString::fromUtf8("自动测试")));
+            c.testButton->setText(ps::tr(QString::fromUtf8("自动测试")));
             c.engine->setToolTip(ps::tr(QString::fromUtf8("启动时使用的计算引擎。缺少所选引擎的可执行文件时自动回退到另一个已构建的引擎。")));
             c.threads->setToolTip(ps::tr(QString::fromUtf8("CPU 引擎的并行线程数（OpenMP）。")));
-            c.autoThreads->setToolTip(ps::tr(QString::fromUtf8("启动时自动测试线程数并选择最快的一个；勾选后忽略手动线程数。")));
+            c.testButton->setToolTip(ps::tr(QString::fromUtf8("立即运行 CPU 线程自动测试，并将最快线程数保存到并行线程设置。")));
             c.frame->setThemeColors(QColor(ps::paletteValue(QStringLiteral("cardHoverFrom"))),
                                     QColor(ps::paletteValue(QStringLiteral("cardHoverTo"))),
                                     QColor(ps::paletteValue(QStringLiteral("borderHover"))));
@@ -838,7 +835,7 @@ private:
         QComboBox* engine = nullptr;
         QLabel* threadsLabel = nullptr;
         QSpinBox* threads = nullptr;
-        QCheckBox* autoThreads = nullptr;
+        QPushButton* testButton = nullptr;
     };
 
     void refreshPrograms() {
@@ -852,7 +849,7 @@ private:
             if (engine == QLatin1String("cpu") && !cpuOk && gpuOk) engine = QStringLiteral("gpu");
             if (engine == QLatin1String("gpu") && !gpuOk && cpuOk) engine = QStringLiteral("cpu");
             {
-                const QSignalBlocker b1(c.engine), b2(c.threads), b3(c.autoThreads);
+                const QSignalBlocker b1(c.engine), b2(c.threads);
                 if (auto* model = qobject_cast<QStandardItemModel*>(c.engine->model())) {
                     if (QStandardItem* g = model->item(c.engine->findData(QStringLiteral("gpu")))) g->setEnabled(gpuOk);
                     if (QStandardItem* cpu = model->item(c.engine->findData(QStringLiteral("cpu")))) cpu->setEnabled(cpuOk);
@@ -860,10 +857,9 @@ private:
                 c.engine->setCurrentIndex(c.engine->findData(engine));
                 c.threads->setRange(1, hostThreadCount());
                 c.threads->setValue(qBound(1, s.threads, hostThreadCount()));
-                c.autoThreads->setChecked(s.autoThreads);
                 const bool cpu = (engine == QLatin1String("cpu"));
-                c.autoThreads->setEnabled(cpu);
-                c.threads->setEnabled(cpu && !s.autoThreads);
+                c.threads->setEnabled(cpu && cpuOk);
+                c.testButton->setEnabled(cpu && cpuOk);
             }
             const bool anyOk = gpuOk || cpuOk;
             c.status->setProperty("built", anyOk);
@@ -887,11 +883,66 @@ private:
             s.engine = c.engine->currentData().toString();
             if (s.engine.isEmpty()) s.engine = QStringLiteral("gpu");
             s.threads = c.threads->value();
-            s.autoThreads = c.autoThreads->isChecked();
             saveLaunchSettings(id, s);
             const bool cpu = (s.engine == QLatin1String("cpu"));
-            c.autoThreads->setEnabled(cpu);
-            c.threads->setEnabled(cpu && !s.autoThreads);
+            const bool cpuOk = !programBinaryForEngine(id, QStringLiteral("cpu")).isEmpty();
+            c.threads->setEnabled(cpu && cpuOk);
+            c.testButton->setEnabled(cpu && cpuOk);
+            return;
+        }
+    }
+
+    // 运行 CPU 引擎的 --autotune, 解析最快线程数并写入并行线程设置。
+    void onAutoTest(const QString& id) {
+        for (Card& c : m_cards) {
+            if (c.id != id) continue;
+            const QString exe = programBinaryForEngine(id, QStringLiteral("cpu"));
+            if (exe.isEmpty()) {
+                QMessageBox::warning(this, ps::tr(QString::fromUtf8("自动测试")),
+                    ps::tr(QString::fromUtf8("未找到 CPU 引擎可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。")));
+                return;
+            }
+            c.testButton->setEnabled(false);
+            c.testButton->setText(ps::tr(QString::fromUtf8("测试中…")));
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            QProcess proc;
+            proc.start(exe, QStringList() << QStringLiteral("--autotune"));
+            const bool finished = proc.waitForFinished(120000);
+            QApplication::restoreOverrideCursor();
+            c.testButton->setEnabled(true);
+            c.testButton->setText(ps::tr(QString::fromUtf8("自动测试")));
+            if (!finished || proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+                QString err = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
+                if (err.isEmpty()) err = QString::number(proc.exitCode());
+                QMessageBox::warning(this, ps::tr(QString::fromUtf8("自动测试")),
+                    ps::tr(QString::fromUtf8("自动测试失败：%1")).arg(err));
+                return;
+            }
+            int best = 0;
+            const QString out = QString::fromLocal8Bit(proc.readAllStandardOutput());
+            for (const QString& line : out.split(QLatin1Char('\n'))) {
+                const QString key = QStringLiteral("CPU_AUTOTUNE_THREADS=");
+                if (line.trimmed().startsWith(key)) {
+                    bool ok = false;
+                    const int v = line.trimmed().mid(key.size()).toInt(&ok);
+                    if (ok) best = v;
+                }
+            }
+            if (best < 1) {
+                QMessageBox::warning(this, ps::tr(QString::fromUtf8("自动测试")),
+                    ps::tr(QString::fromUtf8("自动测试失败：未获得有效结果")));
+                return;
+            }
+            best = qBound(1, best, c.threads->maximum());
+            {
+                const QSignalBlocker b(c.threads);
+                c.threads->setValue(best);
+            }
+            LaunchSettings s;
+            s.engine = c.engine->currentData().toString();
+            if (s.engine.isEmpty()) s.engine = QStringLiteral("gpu");
+            s.threads = best;
+            saveLaunchSettings(id, s);
             return;
         }
     }
@@ -959,7 +1010,7 @@ void printList() {
         const LaunchSettings s = loadLaunchSettings(d.id);
         out << QStringLiteral("  ") << d.id << QStringLiteral("  ") << d.name
             << QStringLiteral("  [engine=") << s.engine
-            << QStringLiteral(", threads=") << (s.autoThreads ? QStringLiteral("auto") : QString::number(s.threads))
+            << QStringLiteral(", threads=") << QString::number(s.threads)
             << QStringLiteral("]") << QStringLiteral("\n");
         out << QStringLiteral("      GPU: ") << (gpu.isEmpty() ? QString::fromUtf8("(未构建)") : gpu) << QStringLiteral("\n");
         out << QStringLiteral("      CPU: ") << (cpu.isEmpty() ? QString::fromUtf8("(未构建)") : cpu) << QStringLiteral("\n");

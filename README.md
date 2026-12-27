@@ -83,11 +83,11 @@ physics-simulator/
 `launcher/` 是 Qt5 Widgets 程序，不需要 CUDA。它列出两个子程序卡片：
 
 - 显示「已构建 / 未构建」状态；启动时用 `QProcess::startDetached` 打开子程序，主入口保持打开；
-- 每张程序卡片可选**计算引擎**（`NVIDIA GPU` / `CPU (AVX2)`）、**并行线程数**（1..逻辑核心数）与**自动测试**；
-  设置立即写入 `config.ini` 的 `[<程序id>]` 分组（`engine` / `threads` / `autoThreads`），该程序下次启动沿用；
+- 每张程序卡片可选**计算引擎**（`NVIDIA GPU` / `CPU (AVX2)`）、**并行线程数**（1..逻辑核心数）与**自动测试**按钮；
+  设置立即写入 `config.ini` 的 `[<程序id>]` 分组（`engine` / `threads`），该程序下次启动沿用；
   所选引擎的可执行文件缺失时自动回退到另一个已构建的引擎；
-- 启动 CPU 引擎时传入 `--threads N`（未勾选自动测试）或 `--threads auto`（勾选时在启动阶段实测 1/2/4/.../全部核心，
-  选择最快线程数）；GPU 引擎不传线程参数；
+- 「自动测试」按钮调用 CPU 引擎的 `--autotune`，在合成盘面场景上实测 1/2/4/.../全部核心并选择最快线程数，
+  把结果写入并行线程数并保存到 `config.ini`；启动 CPU 引擎时传入 `--threads N`；GPU 引擎不传线程参数；
 - 自动在仓库布局中定位可执行文件（默认只信任主入口所在目录及其上级的 `programs/<id>/qt/` 布局；
   开发时可用 `PHYSICS_SIM_DEV_SEARCH=1` 追加当前目录搜索），
   `nbody-gravity` 也兼容旧名 `nbodyqt`，`micro-particles` 也兼容旧名 `nbodyqt-test`；

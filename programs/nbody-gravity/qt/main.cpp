@@ -85,6 +85,7 @@ static void dbg_install() {
 }
 
 static bool g_bench = false;
+static bool g_autotune = false;   // --autotune: 测试 CPU 线程数后退出
 static bool g_staging = false;
 static bool g_analytic = true;
 static float g_quad_scale = 0.f;   // 0 = 按天体规模自动选 (越大光晕越亮但片元越多)
@@ -1197,6 +1198,7 @@ static void print_help() {
     "  --add N               追加 N 个盘面粒子\n"
     "  --rho F               粒子密度 (碰撞/渲染半径 r=k·∛(m/ρ))\n"
     "  --threads N|auto      CPU 引擎并行线程数 (auto=启动时实测并选择最快线程数; 默认全部核心)\n"
+    "  --autotune            立即实测各线程数并输出最快值后退出 (CPU 引擎专用)\n"
     "                      (CPU 引擎为独立二进制 nbody-gravity-cpu, 由 build.sh 生成)\n"
     "\n渲染/基准:\n"
     "  --bench N 秒          基准模式: N 粒子跑指定秒数后输出统计并退出\n"
@@ -1246,6 +1248,39 @@ static bool relaunchAs(const char* binName) {
   QMessageBox::critical(nullptr, ps::tr(QString::fromUtf8("切换程序")),
       ps::tr(QString::fromUtf8("启动 %1 失败: %2")).arg(exe, QString::fromLocal8Bit(strerror(e))));
   return false;
+}
+
+
+// 独立的 CPU 线程自动测试: 用合成盘面场景实测候选线程数, 输出最快值后退出。
+// 供主入口卡片上的「自动测试」按钮调用 (GPU 引擎二进制不支持)。
+static int run_autotune_cli() {
+  if (!sim::cpu_engine()) {
+    fprintf(stderr, "error: --autotune 仅 CPU 引擎支持\n");
+    return 1;
+  }
+  const int n = 20000;
+  sim::init(n);
+  std::vector<float> x(n), y(n), vx(n), vy(n), m(n);
+  unsigned rng = 123456789u;
+  auto urand = [&]() {
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    return (float)(rng & 0xFFFFFFu) / 16777216.f;
+  };
+  for (int i = 0; i < n; ++i) {
+    const double a = urand() * 6.283185307, r = 1.2 * std::sqrt((double)urand());
+    x[i] = (float)(r * std::cos(a)); y[i] = (float)(r * std::sin(a));
+    vx[i] = 0.05f * (urand() - 0.5f); vy[i] = 0.05f * (urand() - 0.5f);
+    m[i] = 0.2f + 0.8f * urand();   // 轻粒子: 不参与合并, 只测力与积分
+  }
+  sim::add_bodies(x.data(), y.data(), vx.data(), vy.data(), m.data(), n);
+  sim::set_light_merge(false);
+  sim::set_cpu_auto_threads(true);
+  sim::step(0.016f, 0.01f, 0.03f);   // 首步触发自动线程测试
+  const int best = sim::cpu_threads();
+  printf("CPU_AUTOTUNE_THREADS=%d\n", best);
+  fflush(stdout);
+  sim::shutdown();
+  return 0;
 }
 
 int main(int argc, char** argv) {
@@ -1306,6 +1341,7 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--save") && i + 1 < argc) g_saveAt = atof(argv[i+1]);
     if (!strcmp(argv[i], "--loop-save") && i + 1 < argc) g_loopSave = atof(argv[i+1]);
     if (!strcmp(argv[i], "--stdout")) g_stdout = true;
+    if (!strcmp(argv[i], "--autotune")) g_autotune = true;
     if (!strcmp(argv[i], "--threads")) {
       if (i + 1 >= argc) { fprintf(stderr, "error: --threads 需要 N 或 auto\n"); return 1; }
       const char* tv = argv[++i];
@@ -1319,6 +1355,7 @@ int main(int argc, char** argv) {
       }
     }
   }
+  if (g_autotune) return run_autotune_cli();
   QSurfaceFormat fmt;
   fmt.setVersion(3, 3);
   fmt.setProfile(QSurfaceFormat::CoreProfile);
