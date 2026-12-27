@@ -1258,7 +1258,7 @@ static int run_autotune_cli() {
     fprintf(stderr, "error: --autotune 仅 CPU 引擎支持\n");
     return 1;
   }
-  const int n = 20000;
+  const int n = 100000;
   sim::init(n);
   std::vector<float> x(n), y(n), vx(n), vy(n), m(n);
   unsigned rng = 123456789u;

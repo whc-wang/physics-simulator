@@ -260,11 +260,16 @@ void autoTuneThreads(float g, float eps2) {
     omp_set_num_threads(t);
     computeAccel(g, eps2);   // 预热 (含建树)
     double tm = std::numeric_limits<double>::max();
-    for (int r = 0; r < 3; ++r) {
+    // 多测一会儿: 每档至少 5 次, 且累计测量达到 300 ms (最多 100 次), 取最小值
+    const auto tuneStart = Clock::now();
+    for (int r = 0; r < 100; ++r) {
       auto t0 = Clock::now();
       computeAccel(g, eps2);
       auto t1 = Clock::now();
       tm = std::min(tm, std::chrono::duration<double, std::milli>(t1 - t0).count());
+      if (r + 1 >= 5 &&
+          std::chrono::duration<double, std::milli>(Clock::now() - tuneStart).count() >= 300.0)
+        break;
     }
     if (tm < bestMs) { bestMs = tm; best = t; }
     fprintf(stderr, "CPU auto: threads=%d  accel=%.4f ms\n", t, tm);
