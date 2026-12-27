@@ -40,9 +40,9 @@
   "反转水平": "Invert horizontal",
   "反转垂直": "Invert vertical",
   "默认只有重天体 (质量≥2) 参与碰撞合并; 打开后星云轻粒子同样按 距离<r_A+r_B 合并": "By default only heavy bodies (mass ≥ 2) merge on collision; when enabled, nebula light particles also merge using distance < r_A+r_B",
-  "天体 %d | FPS %.0f\n%s | 步 %.2f ms%s\n节点 %d | 光晕 x%.1f": "Bodies %d | FPS %.0f\n%s | step %.2f ms%s\nNodes %d | glow x%.1f",
-  " | 限速 x%.2f": " | limit x%.2f",
   "切换程序": "Switch Program",
   "未找到 %1。\n\n请在仓库根目录运行 ./build.sh 构建两个子程序。": "Could not find %1.\n\nRun ./build.sh in the repository root to build both subprograms.",
-  "启动 %1 失败: %2": "Failed to launch %1: %2"
+  "启动 %1 失败: %2": "Failed to launch %1: %2",
+  "天体 %1 | FPS %2\n%3 | 步 %4 ms%5\n节点 %6 | 光晕 x%7": "Bodies %1 | FPS %2\n%3 | step %4 ms%5\nNodes %6 | glow x%7",
+  " | 限速 x%1": " | limit x%1"
 }

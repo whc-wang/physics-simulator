@@ -34,10 +34,12 @@ bash build.sh
 # 直接运行子程序（不经过主入口）
 ./programs/nbody-gravity/qt/nbody-gravity
 ./programs/micro-particles/qt/micro-particles --preset 5   # 微观粒子模式
+./programs/nbody-gravity/qt/nbody-gravity-cpu             # CPU 引擎 (AVX2+OpenMP)
+./programs/micro-particles/qt/micro-particles-cpu --threads auto
 ```
 
-- 构建脚本会输出三个可执行文件：根目录的 `physics-simulator`、`programs/nbody-gravity/qt/nbody-gravity`、
-  `programs/micro-particles/qt/micro-particles`。
+- 构建脚本会输出五个可执行文件：根目录的 `physics-simulator`、两个 GPU 引擎（`nbody-gravity` / `micro-particles`）
+  与两个 CPU 引擎（`nbody-gravity-cpu` / `micro-particles-cpu`，AVX2+FMA+OpenMP，不依赖 CUDA）。
 - 可用 `NVCC=/path/to/nvcc ARCH=sm_89 bash build.sh` 覆盖自动探测。
 - 只构建主入口：`cd launcher && bash build.sh`；只构建某个子程序：在该子程序的 `qt/` 目录执行 `bash build.sh`。
 - 默认语言为「自动（跟随系统）」：简体/繁体中文与英文可自动识别，其它语言回退英文；见下文「语言」。
@@ -48,6 +50,10 @@ bash build.sh
 ```bash
 (cd programs/nbody-gravity/qt && bash run_merge_tests.sh)
 (cd programs/micro-particles/qt && bash run_merge_tests.sh)
+
+# CPU 引擎复用同一组回归测试源码，用 g++ 编译即可：
+cd programs/nbody-gravity/qt
+g++ -O2 -mavx2 -mfma -fopenmp -std=c++17 -x c++ -I. test_merge.cu sim_cpu.cpp -o /tmp/test_merge_cpu && /tmp/test_merge_cpu
 ```
 
 ## 目录结构
@@ -77,9 +83,17 @@ physics-simulator/
 `launcher/` 是 Qt5 Widgets 程序，不需要 CUDA。它列出两个子程序卡片：
 
 - 显示「已构建 / 未构建」状态；启动时用 `QProcess::startDetached` 打开子程序，主入口保持打开；
-- 自动在仓库布局中定位可执行文件（从主入口和当前目录向上查找 `programs/<id>/qt/` 等），
+- 每张程序卡片可选**计算引擎**（`NVIDIA GPU` / `CPU (AVX2)`）、**并行线程数**（1..逻辑核心数）与**自动测试**；
+  设置立即写入 `config.ini` 的 `[<程序id>]` 分组（`engine` / `threads` / `autoThreads`），该程序下次启动沿用；
+  所选引擎的可执行文件缺失时自动回退到另一个已构建的引擎；
+- 启动 CPU 引擎时传入 `--threads N`（未勾选自动测试）或 `--threads auto`（勾选时在启动阶段实测 1/2/4/.../全部核心，
+  选择最快线程数）；GPU 引擎不传线程参数；
+- 自动在仓库布局中定位可执行文件（默认只信任主入口所在目录及其上级的 `programs/<id>/qt/` 布局；
+  开发时可用 `PHYSICS_SIM_DEV_SEARCH=1` 追加当前目录搜索），
   `nbody-gravity` 也兼容旧名 `nbodyqt`，`micro-particles` 也兼容旧名 `nbodyqt-test`；
-- 可用环境变量 `PHYSICS_SIM_GRAVITY_BIN` / `PHYSICS_SIM_MICRO_BIN` 指定子程序路径；
+- 可用环境变量 `PHYSICS_SIM_GRAVITY_BIN` / `PHYSICS_SIM_MICRO_BIN`（GPU）与 `PHYSICS_SIM_GRAVITY_CPU_BIN` /
+  `PHYSICS_SIM_MICRO_CPU_BIN`（CPU）分别指定两个引擎的子程序路径；
+- `--list` 会分别列出 GPU / CPU 可执行文件路径和保存的引擎/线程偏好；`--open` 按保存的引擎偏好启动并传入线程参数；
 - 标题区显示当前 UI 插件的 logo；底部显示语言（自动时显示「（自动）」）、主题、字体与插件数量；
 - 「插件管理」窗口：选择语言（自动 / 各语言包）、选择 UI 主题、选择字体、导入 `.zip`、重新扫描、打开用户插件目录；
 - 每个子程序面板还有「切换到另一程序」按钮（`execv` 替换当前进程；切换时不复用 `--preset`，其它命令行参数沿用）。
@@ -209,12 +223,19 @@ eps=0.06/bound=50，`disk` 对齐 `--bench` 默认 eps=0.03/bound=30；见「性
 #### Qt 桌面版（推荐）
 
 依赖：Qt5（`libqt5widgets5` / `qtbase5-dev`）、CUDA Toolkit、NVIDIA GPU（计算能力 ≥ 3.5，建议 Ampere+）。
+CPU 引擎额外需要支持 AVX2/FMA 的 x86-64 CPU 与带 OpenMP 的 g++（不依赖 CUDA）。
 
 ```bash
 cd qt
 ./build.sh          # 自动探测 nvcc 与 GPU 架构; 可用 NVCC=... ARCH=sm_89 覆盖
-./nbody-gravity           # 或 ./nbody-gravity --preset 3 --nebula 100000
+                    # 同时用 g++ 构建 CPU 引擎 nbody-gravity-cpu (AVX2+FMA+OpenMP)
+./nbody-gravity           # GPU 引擎; 或 ./nbody-gravity --preset 3 --nebula 100000
+./nbody-gravity-cpu       # CPU 引擎; --threads N 或 --threads auto 选择并行线程数
 ```
+
+CPU 引擎优化挡位默认 `-O3 -mavx2 -mfma -fopenmp -funroll-loops`（可用 `CPU_FLAGS="..."` 覆盖）。
+实测 `-Ofast` 与 `-fno-math-errno` 会改变 Barnes-Hut / 粒子物理结果的校验和（数值漂移），因此不采用；
+默认挡位与 `-O2` 基线数值一致且最快。可用 `qt/cpu_bench.cpp`（`g++ -O3 -mavx2 -mfma -fopenmp -I. cpu_bench.cpp sim_cpu.cpp`）复现基准。
 
 常用命令行参数：`--bench N 秒数`（基准模式）、`--nophys`（冻结物理只测渲染）、
 `--light-merge`（轻粒子也合并）、`--rho F`（粒子密度）、`--nebula N`（星云粒子数）、`--universe N`（宇宙粒子数，与星云独立）、`--png 路径`（自截屏）。
@@ -639,8 +660,14 @@ eps=0.06/bound=50，`disk` 对齐 `--bench` 默认 eps=0.03/bound=30；见「性
 ```bash
 cd qt
 ./build.sh          # 自动探测 nvcc 与 GPU 架构; 可用 NVCC=... ARCH=sm_89 覆盖
-./micro-particles           # 或 ./micro-particles --preset 3 --nebula 100000
+                    # 同时用 g++ 构建 CPU 引擎 micro-particles-cpu
+./micro-particles           # GPU 引擎; 或 ./micro-particles --preset 3 --nebula 100000
+./micro-particles-cpu --threads auto   # CPU 引擎; 粒子物理模式下上限 8192 体
 ```
+
+CPU 引擎使用与 GPU 引擎相同的物理参数与存档格式，2D 引力在 N > 6000 时同样切换 Barnes-Hut；
+3D 粒子物理模式为标量 O(N²)，因此粒子模式存档上限为 8192 体（超出会被读档拒绝）。
+CPU 引擎的并行线程由 `--threads N|auto` 选择，默认使用全部逻辑核心。
 
 常用命令行参数：`--bench N 秒数`（基准模式）、`--nophys`（冻结物理只测渲染）、
 `--light-merge`（轻粒子也合并）、`--rho F`（粒子密度）、`--nebula N`（星云粒子数）、`--universe N`（宇宙粒子数，与星云独立）、`--png 路径`（自截屏）。

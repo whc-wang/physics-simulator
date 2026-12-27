@@ -104,5 +104,7 @@ bool setActiveUi(const QString& id);
 
 // 在仓库/安装布局中定位子程序可执行文件; 找不到返回空字符串。
 QString findProgramBinary(const QString& id);
+// 按引擎变体定位: variant 为空 = GPU 版, "cpu" = CPU 版 (<name>-cpu)。
+QString findProgramBinaryVariant(const QString& id, const QString& variant);
 
 } // namespace ps

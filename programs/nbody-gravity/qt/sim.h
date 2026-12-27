@@ -59,6 +59,13 @@ bool light_merge();
 void set_rho(float rho);
 float rho();
 
+// CPU 引擎 (独立二进制 nbody-gravity-cpu): GPU 版这些函数为空操作/返回 false。
+bool cpu_engine();
+void set_cpu_threads(int threads);
+int cpu_threads();
+void set_cpu_auto_threads(bool on);
+bool cpu_auto_threads();
+
 // ---- 存档物理参数元数据 (NBSV v4, 固定 128 字节) ----
 // 保存"当前选中的物理/模拟参数"：引力 G、软化 eps、时间流速、空间边界、粒子密度 ρ、
 // 轻粒子合并、自动限速、质量/发射团/预设粒子数，以及 test 分支的粒子物理强度等。

@@ -107,6 +107,9 @@ static bool g_noautospeed = false; // 关闭自动限速 (默认开启)
 static bool g_lightmerge = false;  // 轻粒子 (星云) 是否参与碰撞合并 (命令行初值, UI 可切换)
 static float g_rho = 1.0f;         // 粒子密度: 碰撞半径 r=0.0032·∛(m/ρ), ρ=1 为原版
 static float g_lastLimiter = 1.f;  // 最近一帧的限速系数, 供 HUD 显示
+// CPU 引擎并行线程 (--threads N|auto); GPU 引擎忽略该参数
+static int g_cpuThreads = 0;
+static bool g_cpuThreadsAuto = false;
 // ---- 存档/读档 ----
 static bool g_nowindow = false;   // 无窗口模式 (配合 --save/--loop-save 脚本化)
 static double g_saveAt = -1;      // --save t: t 秒后保存一次
@@ -138,6 +141,10 @@ static const float g_spMass[13] = {0.6f, 0.6f, 0.2f, 0.2f, 0.02f, 0.02f, 0.01f, 
 static const char* g_spName[8] = {"上夸克 u", "下夸克 d", "电子 e-", "正电子 e+", "光子 γ", "中微子 ν", "反上夸克 ū", "反下夸克 d̄"};
 // 发射下拉: 顺序 → 种类 id
 static const int g_fireIds[8] = {0, 1, 2, 3, 4, 5, 11, 12};
+// fireSpecies 合法范围 0..12 (g_spMass 共 13 项); 越界回退为 0。
+static inline int safeFireSpecies(int k) {
+  return (k >= 0 && k < (int)(sizeof(g_spMass) / sizeof(g_spMass[0]))) ? k : 0;
+}
 // 夸克/反夸克色荷分配 (R/G/B=0/1/2, 反色=3/4/5); 非色荷 -1
 static int colorForSpecies(int s) {
   if (s == 0 || s == 1)   return g_colorCounter++ % 3;
@@ -675,7 +682,7 @@ class GLView : public QOpenGLWidget, protected QOpenGLFunctions_3_3_Core {
   float firePressX = 0.f, firePressY = 0.f; // 3D 发射按下屏幕坐标 (算速度)
   GLint uVP3D = -1, uSize3D = -1, uAspect3D = -1, uRefW = -1, uBright3D = -1, uPlaneVP = -1, uPlaneColor = -1;
   GLuint vboKind = 0;               // 粒子种类 (int/体), 仅粒子物理模式用
-  int kindCap = 65536;              // 种类 VBO 容量 (粒子模式 N 很小, 固定即可)
+  int kindCap = 0;                  // 种类 VBO 容量 = 引擎最大粒子数 (initializeGL 设置)
   std::vector<int> kindHost;        // 主机侧种类镜像 (与 body 顺序一致)
   bool kindDirty = false;           // 需要重新上传种类 VBO
   GLuint fbo[2] = {0, 0}, tex[2] = {0, 0};
@@ -778,6 +785,7 @@ void GLView::initializeGL() {
   // 大粒子数下这两块是主机内存的主要消耗 (多进程并发时曾致 OOM)。
   if (!g_nowindow) {
     int cap = sim::max_bodies();
+    kindCap = cap;
     hostStage.resize((size_t)cap * 4);   // (x,y,z,m)
     glBindVertexArray(vaoBody);
     glBindBuffer(GL_ARRAY_BUFFER, vboRender);
@@ -788,7 +796,7 @@ void GLView::initializeGL() {
     glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 16, (void*)12);  // float m
     glVertexAttribDivisor(0, 1);
     glVertexAttribDivisor(1, 1);
-    // 粒子种类: 独立 int VBO (仅粒子物理模式用, 固定小容量; 引力模式 u_palette=0 忽略)
+    // 粒子种类: 独立 int VBO (容量与天体 VBO 相同, 避免粒子数超过容量时越界读取)
     glGenBuffers(1, &vboKind);
     glBindBuffer(GL_ARRAY_BUFFER, vboKind);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)kindCap * 4, nullptr, GL_DYNAMIC_DRAW);
@@ -1326,7 +1334,7 @@ void GLView::mouseReleaseEvent(QMouseEvent* e) {
         sim::add_bodies_full3(xs.data(), ys.data(), zs.data(), vxs.data(), vys.data(), vzs.data(),
                               ms.data(), sps.data(), cols.data(), cnt);
       } else {
-        int k = g_fireSpecies; float m = g_spMass[k]; int c = colorForSpecies(k);
+        int k = safeFireSpecies(g_fireSpecies); float m = g_spMass[k]; int c = colorForSpecies(k);
         sim::add_bodies_full3(&px, &py, &pz, &vx, &vy, &vz, &m, &k, &c, 1);
       }
     }
@@ -1355,7 +1363,7 @@ void GLView::mouseReleaseEvent(QMouseEvent* e) {
       sim::add_bodies_full(xs.data(), ys.data(), vxs.data(), vys.data(), ms.data(), sps.data(), cols.data(), cnt);
     } else {
       // 单粒子: 选定种类
-      int k = g_fireSpecies;
+      int k = safeFireSpecies(g_fireSpecies);
       float m = g_spMass[k];
       int c = colorForSpecies(k);
       float px = dx0, py = dy0;
@@ -1537,10 +1545,8 @@ void GLView::paintLattice() {
   g_frameCount++;
   if (g_stats && (g_frameCount % 15 == 0)) {
     float avg = 0; for (float v : g_latStr) avg += v; avg /= std::max<size_t>(1, g_latStr.size());
-    char buf[200];
-    snprintf(buf, sizeof(buf), ps::tr(QString::fromUtf8("格点 SU(2) | L=%d | β=%.2f\n链接 %d | 平均场强 %.4f\n(a⁴ 格点 · Wilson 作用量 · Metropolis)")).toUtf8().constData(),
-             LATT_L, g_beta, 3 * LATT_L * LATT_L * LATT_L, avg);
-    g_stats->setText(QString::fromUtf8(buf));
+    g_stats->setText(ps::tr(QString::fromUtf8("格点 SU(2) | L=%1 | β=%2\n链接 %3 | 平均场强 %4\n(a⁴ 格点 · Wilson 作用量 · Metropolis)"))
+        .arg(LATT_L).arg(g_beta, 0, 'f', 2).arg(3 * LATT_L * LATT_L * LATT_L).arg(avg, 0, 'f', 4));
   }
 }
 
@@ -1671,7 +1677,8 @@ void GLView::paintGL() {
     glUniform1f(uSize3D, 0.03f * (1.f / tanf(0.45f)) * 2.2f);   // 世界半径×投影尺度
     glUniform1f(uBright3D, 0.5f);
     glBindVertexArray(vaoBody);
-    if (n > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    const int drawN3D = std::min(n, kindCap);
+    if (drawN3D > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, drawN3D);
     if (cBody) glEndQuery(GL_TIME_ELAPSED);
     // 色流管: 禁闭夸克对连线
     int fc = sim::build_flux(fluxHost.data(), 65536);
@@ -1763,15 +1770,16 @@ void GLView::paintGL() {
   g_frameCount++;
 
   if (!g_bench && g_stats && (g_frameCount % 15 == 0)) {
-    char buf[256];
-    char limStr[32] = "";
+    QString limStr;
     if (g_lastLimiter < 0.999f)
-      snprintf(limStr, sizeof(limStr), ps::tr(QString::fromUtf8(" | 限速 x%.2f")).toUtf8().constData(), g_lastLimiter);
+      limStr = ps::tr(QString::fromUtf8(" | 限速 x%1")).arg(g_lastLimiter, 0, 'f', 2);
     const QString modeStr = st.mode == 2 ? ps::tr(QString::fromUtf8("粒子·4力"))
         : (st.mode ? QStringLiteral("Barnes-Hut") : ps::tr(QString::fromUtf8("直和")));
-    snprintf(buf, sizeof(buf), ps::tr(QString::fromUtf8("天体 %d | FPS %.0f\n%s | 步 %.2f ms%s\n节点 %d | 光晕 x%.1f")).toUtf8().constData(),
-             n, fps, modeStr.toUtf8().constData(), st.step_ms, limStr, st.nodes, effQuad);
-    g_stats->setText(QString::fromUtf8(buf));
+    QString text = ps::tr(QString::fromUtf8("天体 %1 | FPS %2\n%3 | 步 %4 ms%5\n节点 %6 | 光晕 x%7"))
+        .arg(n).arg(fps, 0, 'f', 0).arg(modeStr).arg(st.step_ms, 0, 'f', 2)
+        .arg(limStr).arg(st.nodes).arg(effQuad, 0, 'f', 1);
+    if (sim::cpu_engine()) text += QStringLiteral(" | CPU %1T").arg(sim::cpu_threads());
+    g_stats->setText(text);
   }
 }
 
@@ -1896,7 +1904,8 @@ static void print_help() {
     "  --universe N          宇宙预设粒子数 1e3~引擎上限 (默认 20000, 与星云独立)\n"
     "  --add N               追加 N 个盘面粒子\n"
     "  --rho F               粒子密度 (碰撞/渲染半径 r=k·∛(m/ρ))\n"
-    "  --light-merge         轻粒子也参与碰撞合并\n"
+    "  --threads N|auto      CPU 引擎并行线程数 (auto=启动时实测并选择最快线程数; 默认全部核心)\n"
+    "                      (CPU 引擎为独立二进制 micro-particles-cpu, 由 build.sh 生成)\n"
     "\n渲染/基准:\n"
     "  --bench N 秒          基准模式: N 粒子跑指定秒数后输出统计并退出\n"
     "  --nophys              基准时冻结物理只测渲染\n"
@@ -1918,7 +1927,9 @@ static void print_help() {
 // 用另一个二进制替换当前进程 (execv)。exec 会销毁本进程的 GL/CUDA 上下文,
 // 内核回收显存, 无需手动清理。失败 (返回) 时弹框提示。
 static bool relaunchAs(const char* binName) {
-  const QString exe = ps::findProgramBinary(QString::fromUtf8(binName));
+  // 保持当前引擎: CPU 进程切到 CPU 变体, GPU 进程切到 GPU 变体
+  const QString exe = ps::findProgramBinaryVariant(QString::fromUtf8(binName),
+      sim::cpu_engine() ? QStringLiteral("cpu") : QString());
   if (!QFile::exists(exe)) {
     QMessageBox::warning(nullptr, ps::tr(QString::fromUtf8("切换程序")),
         ps::tr(QString::fromUtf8("未找到 %1。\n\n请在仓库根目录运行 ./build.sh 构建两个子程序。"))
@@ -2003,6 +2014,18 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--save") && i + 1 < argc) g_saveAt = atof(argv[i+1]);
     if (!strcmp(argv[i], "--loop-save") && i + 1 < argc) g_loopSave = atof(argv[i+1]);
     if (!strcmp(argv[i], "--stdout")) g_stdout = true;
+    if (!strcmp(argv[i], "--threads")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --threads 需要 N 或 auto\n"); return 1; }
+      const char* tv = argv[++i];
+      if (!strcmp(tv, "auto")) { g_cpuThreadsAuto = true; g_cpuThreads = 0; }
+      else {
+        double v = 0;
+        if (!parse_bounded_arg(tv, 1.0, 1024.0, v) || v != (double)(long long)v) {
+          fprintf(stderr, "error: --threads 需为 1~1024 的整数或 auto\n"); return 1;
+        }
+        g_cpuThreads = (int)v; g_cpuThreadsAuto = false;
+      }
+    }
   }
   QSurfaceFormat fmt;
   fmt.setVersion(3, 3);
@@ -2028,6 +2051,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "warning: --bench %d 超过引擎上限 %lld, 已钳制\n", g_benchN, g_nebulaMax);
   sim::init((int)capN);
   dbg_phase("sim-init");
+  if (g_cpuThreadsAuto) sim::set_cpu_auto_threads(true);
+  else if (g_cpuThreads > 0) sim::set_cpu_threads(g_cpuThreads);
 
   // --load-from: 读档。文件: singleShot(0) 即可。
   // stdin 管道: 对端进程可能尚未启动, 用 O_NONBLOCK + 轮询等待 (最多 5s):
@@ -2428,7 +2453,7 @@ int main(int argc, char** argv) {
     g_pkE = sp.pkE; g_pkB = sp.pkB; g_pAlphaS = sp.pAlphaS;
     g_pSigma = sp.pSigma; g_pkW = sp.pkW;
     g_particleN = sp.particleN;
-    g_fireSpecies = sp.fireSpecies;
+    g_fireSpecies = safeFireSpecies(sp.fireSpecies);
     g_fireCluster = fireCluster;
     g_fireCount = sp.fireCount;
     g_fireRU = sp.fireRU; g_fireRD = sp.fireRD; g_fireRE = sp.fireRE;
@@ -2582,8 +2607,11 @@ int main(int argc, char** argv) {
     view->applyPreset(g_preset);
     if (g_addN > 0) {
       // 分块生成并受引擎剩余容量钳制: 大 N 不再一次性分配 5×N×4B 主机内存/ bad_alloc
-      const int room = std::max(0, sim::max_bodies() - sim::count());
-      const int addN = std::min(g_addN, room);
+    const int room = std::max(0, sim::max_bodies() - sim::count());
+      int addRoom = room;
+      if (sim::particle_mode())
+        addRoom = std::min(addRoom, std::max(0, sim::MAX_PARTICLE_BODIES - sim::count()));
+      const int addN = std::min(g_addN, addRoom);
       constexpr int CH = 65536;
       std::vector<float> x(CH), y(CH), vx(CH), vy(CH), m(CH);
       for (int base = 0; base < addN; base += CH) {

@@ -37,6 +37,6 @@
   "放置": "Place",
   "重置粒子": "Reset particles",
   "左键拖动=旋转视角 · WASD=平移 · 空格/Ctrl=升降 · [ ]=升降放置平面 · 右键拖动=发射": "Left-drag: rotate view · WASD: pan · Space/Ctrl: up/down · [ ]: raise/lower placement plane · Right-drag: emit",
-  "格点 SU(2) | L=%d | β=%.2f\n链接 %d | 平均场强 %.4f\n(a⁴ 格点 · Wilson 作用量 · Metropolis)": "Lattice SU(2) | L=%d | β=%.2f\nLinks %d | mean field %.4f\n(a⁴ lattice · Wilson action · Metropolis)",
-  "<span style='color:#ff4d40'>●上夸克 u</span> <span style='color:#4d8cff'>●下夸克 d</span> <span style='color:#4dfff2'>●电子 e⁻</span> <span style='color:#ffe64d'>●正电子 e⁺</span><br><span style='color:#ffffff'>●光子 γ</span> <span style='color:#59ff73'>●胶子 g</span> <span style='color:#bf99ff'>●中微子 ν</span>": "<span style='color:#ff4d40'>●Up u</span> <span style='color:#4d8cff'>●Down d</span> <span style='color:#4dfff2'>●e⁻</span> <span style='color:#ffe64d'>●e⁺</span><br><span style='color:#ffffff'>●γ</span> <span style='color:#59ff73'>●g</span> <span style='color:#bf99ff'>●ν</span>"
+  "<span style='color:#ff4d40'>●上夸克 u</span> <span style='color:#4d8cff'>●下夸克 d</span> <span style='color:#4dfff2'>●电子 e⁻</span> <span style='color:#ffe64d'>●正电子 e⁺</span><br><span style='color:#ffffff'>●光子 γ</span> <span style='color:#59ff73'>●胶子 g</span> <span style='color:#bf99ff'>●中微子 ν</span>": "<span style='color:#ff4d40'>●Up u</span> <span style='color:#4d8cff'>●Down d</span> <span style='color:#4dfff2'>●e⁻</span> <span style='color:#ffe64d'>●e⁺</span><br><span style='color:#ffffff'>●γ</span> <span style='color:#59ff73'>●g</span> <span style='color:#bf99ff'>●ν</span>",
+  "格点 SU(2) | L=%1 | β=%2\n链接 %3 | 平均场强 %4\n(a⁴ 格点 · Wilson 作用量 · Metropolis)": "Lattice SU(2) | L=%1 | β=%2\nLinks %3 | mean field %4\n(a⁴ lattice · Wilson action · Metropolis)"
 }

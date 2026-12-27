@@ -55,5 +55,14 @@
   "使用当前 UI 插件指定的字体；未指定时使用系统默认字体。": "Use the font specified by the active UI plugin; falls back to the system default font.",
   "字体跟随主题；主题未指定时使用系统默认字体。子程序在下次启动时使用所选字体。": "Font follows the theme; if the theme specifies none, the system default font is used. Subprograms use the selected font on the next launch.",
   "选择界面主题。主题可自定义配色、渐变与字体；子程序在下次启动时使用所选主题。": "Choose the interface theme. A theme can customize colors, gradients and fonts; subprograms use the selected theme on their next launch.",
-  "插件包为 .zip，顶层必须包含 meta.json；语言文件放在 lang/，UI 的 QSS 放在 ui/，图片放在 images/；配色、渐变与字体在 meta.json 的 ui 字段中定义。规范与示例见 plugins/README.md。": "Plugins are .zip files with a top-level meta.json; translations go under lang/, UI stylesheets under ui/, and images under images/. Colors, gradients and fonts are defined in the ui object of meta.json. See plugins/README.md for the full spec and examples."
+  "插件包为 .zip，顶层必须包含 meta.json；语言文件放在 lang/，UI 的 QSS 放在 ui/，图片放在 images/；配色、渐变与字体在 meta.json 的 ui 字段中定义。规范与示例见 plugins/README.md。": "Plugins are .zip files with a top-level meta.json; translations go under lang/, UI stylesheets under ui/, and images under images/. Colors, gradients and fonts are defined in the ui object of meta.json. See plugins/README.md for the full spec and examples.",
+  "引擎": "Engine",
+  "并行线程": "Parallel threads",
+  "自动测试": "Auto-test",
+  "启动时使用的计算引擎。缺少所选引擎的可执行文件时自动回退到另一个已构建的引擎。": "Compute engine used at launch. If the selected engine executable is missing, it falls back to the other built engine.",
+  "CPU 引擎的并行线程数（OpenMP）。": "Number of parallel threads for the CPU engine (OpenMP).",
+  "启动时自动测试线程数并选择最快的一个；勾选后忽略手动线程数。": "Tests thread counts at launch and picks the fastest one; when checked, the manual thread count is ignored.",
+  "GPU：": "GPU: ",
+  "CPU：": "CPU: ",
+  "(未构建)": "(not built)"
 }

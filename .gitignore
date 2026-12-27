@@ -6,6 +6,7 @@
 /launcher/*.moc
 /programs/*/qt/nbody-gravity
 /programs/*/qt/micro-particles
+/programs/*/qt/*-cpu
 
 # 临时存档 / 输出
 *.save

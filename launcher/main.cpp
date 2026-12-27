@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
@@ -21,14 +22,23 @@
 #include <QPushButton>
 #include <QRadialGradient>
 #include <QSignalBlocker>
+#include <QSpinBox>
+#include <QStandardItemModel>
+#include <QSettings>
+#include <QThread>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTextStream>
 #include <QVBoxLayout>
 #include <QCommandLineParser>
+#include <QCursor>
 #include <QDesktopServices>
+#include <QEasingCurve>
+#include <QEvent>
 #include <QUrl>
 #include <QTimer>
+#include <QPainterPath>
+#include <QVariantAnimation>
 #include <cstdio>
 #include <algorithm>
 #include <functional>
@@ -71,6 +81,74 @@ QString normalizeProgramId(QString id) {
     if (id == "micro" || id == "particles" || id == "nbodyqt-test") return QStringLiteral("micro-particles");
     return id;
 }
+
+// ---- 子程序启动设置: 引擎 / 并行线程 / 自动测试 ----
+struct LaunchSettings {
+    QString engine = QStringLiteral("gpu");   // "gpu" 或 "cpu"
+    int threads = 1;
+    bool autoThreads = true;
+};
+
+int hostThreadCount() {
+    const int n = QThread::idealThreadCount();
+    return n > 0 ? n : 1;
+}
+
+LaunchSettings loadLaunchSettings(const QString& id) {
+    LaunchSettings s;
+    s.threads = hostThreadCount();
+    QSettings st(ps::configFilePath(), QSettings::IniFormat);
+    st.beginGroup(id);
+    const QString e = st.value(QStringLiteral("engine"), QStringLiteral("gpu")).toString().toLower();
+    s.engine = (e == QLatin1String("cpu")) ? QStringLiteral("cpu") : QStringLiteral("gpu");
+    s.threads = qBound(1, st.value(QStringLiteral("threads"), s.threads).toInt(), 1024);
+    s.autoThreads = st.value(QStringLiteral("autoThreads"), true).toBool();
+    return s;
+}
+
+void saveLaunchSettings(const QString& id, const LaunchSettings& s) {
+    QSettings st(ps::configFilePath(), QSettings::IniFormat);
+    st.beginGroup(id);
+    st.setValue(QStringLiteral("engine"), s.engine);
+    st.setValue(QStringLiteral("threads"), s.threads);
+    st.setValue(QStringLiteral("autoThreads"), s.autoThreads);
+    st.sync();
+}
+
+QString programBinaryForEngine(const QString& id, const QString& engine) {
+    return ps::findProgramBinaryVariant(id, engine == QLatin1String("cpu") ? QStringLiteral("cpu") : QString());
+}
+
+QStringList launchArgumentsForEngine(const QString& engine, int threads, bool autoThreads) {
+    QStringList args;
+    if (engine == QLatin1String("cpu")) {
+        args << QStringLiteral("--threads")
+             << (autoThreads ? QStringLiteral("auto") : QString::number(qBound(1, threads, 1024)));
+    }
+    return args;
+}
+
+// 解析实际要启动的可执行文件与参数; 首选引擎缺失时回退到另一个已构建的引擎。
+struct ProgramStart {
+    QString exe;
+    QStringList args;
+};
+
+ProgramStart resolveProgramStart(const QString& id) {
+    ProgramStart out;
+    const LaunchSettings s = loadLaunchSettings(id);
+    QString engine = s.engine;
+    QString exe = programBinaryForEngine(id, engine);
+    if (exe.isEmpty()) {
+        const QString alt = (engine == QLatin1String("cpu")) ? QStringLiteral("gpu") : QStringLiteral("cpu");
+        const QString altExe = programBinaryForEngine(id, alt);
+        if (!altExe.isEmpty()) { engine = alt; exe = altExe; }
+    }
+    out.exe = exe;
+    out.args = launchArgumentsForEngine(engine, s.threads, s.autoThreads);
+    return out;
+}
+
 
 QString activeLanguageName() {
     for (const ps::PluginInfo& p : ps::plugins())
@@ -174,7 +252,88 @@ void repolish(QWidget* w) {
     w->update();
 }
 
+// 程序卡片: 背景与图片由主题 QSS 绘制; 悬停时只叠加一层半透明渐变动画,
+// 不会替换或覆盖主题自带的背景图片。
+class ProgramCard : public QFrame {
+public:
+    explicit ProgramCard(QWidget* parent = nullptr) : QFrame(parent) {
+        m_anim = new QVariantAnimation(this);
+        m_anim->setDuration(200);
+        m_anim->setEasingCurve(QEasingCurve::OutCubic);
+        QObject::connect(m_anim, &QVariantAnimation::valueChanged, this,
+                         [this](const QVariant& v) { m_hover = v.toReal(); update(); });
+        installEventFilter(this);
+    }
+
+    // 配色令牌变化时刷新悬停叠加色。
+    void setThemeColors(const QColor& hoverFrom, const QColor& hoverTo, const QColor& border) {
+        m_hoverFrom = hoverFrom;
+        m_hoverTo = hoverTo;
+        m_border = border;
+        update();
+    }
+
+    // 让子控件上的鼠标进入/离开也能驱动卡片悬停 (内容都放在卡片内)。
+    void watchDescendants() {
+        for (QObject* o : findChildren<QObject*>()) o->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* ev) override {
+        if (ev->type() == QEvent::Enter) {
+            setHoverTarget(true);
+        } else if (ev->type() == QEvent::Leave) {
+            // 在子控件之间移动时也会收到 Leave; 光标仍在卡片内就不算离开。
+            if (!rect().contains(mapFromGlobal(QCursor::pos()))) setHoverTarget(false);
+        }
+        return QFrame::eventFilter(obj, ev);
+    }
+
+    void paintEvent(QPaintEvent* ev) override {
+        QFrame::paintEvent(ev);   // 先画主题背景/图片/边框
+        if (m_hover <= 0.001) return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF inner = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        QPainterPath clip;
+        clip.addRoundedRect(inner, 13.0, 13.0);
+        QColor from = m_hoverFrom.isValid() ? m_hoverFrom : QColor(40, 60, 100);
+        QColor to = m_hoverTo.isValid() ? m_hoverTo : QColor(20, 35, 60);
+        from.setAlphaF(qBound(0.0, 0.38 * m_hover, 1.0));
+        to.setAlphaF(qBound(0.0, 0.18 * m_hover, 1.0));
+        QLinearGradient g(inner.topLeft(), inner.bottomRight());
+        g.setColorAt(0.0, from);
+        g.setColorAt(1.0, to);
+        p.fillPath(clip, g);
+        if (m_border.isValid()) {
+            QColor border = m_border;
+            border.setAlphaF(qBound(0.0, 0.75 * m_hover, 1.0));
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(border, 1.0));
+            p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14.0, 14.0);
+        }
+    }
+
+private:
+    void setHoverTarget(bool on) {
+        if (m_hoverTarget == on) return;
+        m_hoverTarget = on;
+        m_anim->stop();
+        m_anim->setStartValue(m_hover);
+        m_anim->setEndValue(on ? 1.0 : 0.0);
+        m_anim->start();
+    }
+
+    QVariantAnimation* m_anim = nullptr;
+    qreal m_hover = 0.0;
+    bool m_hoverTarget = false;
+    QColor m_hoverFrom;
+    QColor m_hoverTo;
+    QColor m_border;
+};
+
 class PluginDialog : public QDialog {
+
 
 public:
     explicit PluginDialog(QWidget* parent, std::function<void()> onChanged)
@@ -474,8 +633,8 @@ public:
     explicit LauncherWindow(QWidget* parent = nullptr) : QWidget(parent) {
         setObjectName(QStringLiteral("launcherRoot"));
         setAttribute(Qt::WA_StyledBackground, true);
-        setMinimumSize(860, 540);
-        resize(1000, 580);
+        setMinimumSize(900, 620);
+        resize(1000, 660);
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(32, 26, 32, 22);
         root->setSpacing(16);
@@ -508,10 +667,10 @@ public:
         auto* cardsLayout = new QHBoxLayout();
         cardsLayout->setSpacing(18);
         for (const ProgramDef& def : programDefs()) {
-            auto* card = new QFrame(this);
+            auto* card = new ProgramCard(this);
             card->setObjectName(QStringLiteral("programCard"));
-            card->setMinimumHeight(225);
-            card->setMaximumHeight(255);
+            card->setMinimumHeight(305);
+            card->setMaximumHeight(345);
             auto* cl = new QVBoxLayout(card);
             cl->setContentsMargins(20, 18, 20, 16);
             cl->setSpacing(9);
@@ -519,6 +678,7 @@ public:
             c.id = def.id;
             c.nameSource = def.name;
             c.descSource = def.desc;
+            c.frame = card;
             auto* top = new QHBoxLayout();
             top->setSpacing(14);
             c.icon = new QLabel(card);
@@ -552,6 +712,34 @@ public:
             }
             tagRow->addStretch(1);
             cl->addLayout(tagRow);
+            // 引擎选择
+            auto* engineRow = new QHBoxLayout();
+            engineRow->setSpacing(8);
+            c.engineLabel = new QLabel(card);
+            c.engineLabel->setObjectName(QStringLiteral("valueLabel"));
+            c.engine = new QComboBox(card);
+            c.engine->addItem(QStringLiteral("NVIDIA GPU"), QStringLiteral("gpu"));
+            c.engine->addItem(QStringLiteral("CPU (AVX2)"), QStringLiteral("cpu"));
+            c.engine->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            engineRow->addWidget(c.engineLabel);
+            engineRow->addWidget(c.engine, 1);
+            cl->addLayout(engineRow);
+            // 并行线程 + 自动测试
+            auto* threadRow = new QHBoxLayout();
+            threadRow->setSpacing(8);
+            c.threadsLabel = new QLabel(card);
+            c.threadsLabel->setObjectName(QStringLiteral("valueLabel"));
+            c.threads = new QSpinBox(card);
+            c.threads->setRange(1, hostThreadCount());
+            c.threads->setValue(hostThreadCount());
+            c.threads->setFixedWidth(74);
+            c.autoThreads = new QCheckBox(card);
+            c.autoThreads->setChecked(true);
+            threadRow->addWidget(c.threadsLabel);
+            threadRow->addWidget(c.threads);
+            threadRow->addWidget(c.autoThreads);
+            threadRow->addStretch(1);
+            cl->addLayout(threadRow);
             auto* row = new QHBoxLayout();
             c.status = new QLabel(card);
             c.status->setObjectName(QStringLiteral("programStatus"));
@@ -567,8 +755,15 @@ public:
             shadow->setOffset(0, 8);
             shadow->setColor(QColor(0, 0, 0, 120));
             card->setGraphicsEffect(shadow);
+            card->watchDescendants();
             cardsLayout->addWidget(card, 1);
             QObject::connect(c.button, &QPushButton::clicked, this, [this, id = c.id]() { launch(id); });
+            QObject::connect(c.engine, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                             [this, id = c.id](int) { onCardSettingsChanged(id); });
+            QObject::connect(c.threads, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                             [this, id = c.id](int) { onCardSettingsChanged(id); });
+            QObject::connect(c.autoThreads, &QCheckBox::toggled, this,
+                             [this, id = c.id](bool) { onCardSettingsChanged(id); });
             m_cards.append(c);
         }
         root->addLayout(cardsLayout);
@@ -600,6 +795,15 @@ public:
             c.desc->setText(ps::tr(c.descSource));
             c.icon->setPixmap(makeProgramIcon(c.id));
             c.button->setText(ps::tr(QString::fromUtf8("启动")));
+            c.engineLabel->setText(ps::tr(QString::fromUtf8("引擎")));
+            c.threadsLabel->setText(ps::tr(QString::fromUtf8("并行线程")));
+            c.autoThreads->setText(ps::tr(QString::fromUtf8("自动测试")));
+            c.engine->setToolTip(ps::tr(QString::fromUtf8("启动时使用的计算引擎。缺少所选引擎的可执行文件时自动回退到另一个已构建的引擎。")));
+            c.threads->setToolTip(ps::tr(QString::fromUtf8("CPU 引擎的并行线程数（OpenMP）。")));
+            c.autoThreads->setToolTip(ps::tr(QString::fromUtf8("启动时自动测试线程数并选择最快的一个；勾选后忽略手动线程数。")));
+            c.frame->setThemeColors(QColor(ps::paletteValue(QStringLiteral("cardHoverFrom"))),
+                                    QColor(ps::paletteValue(QStringLiteral("cardHoverTo"))),
+                                    QColor(ps::paletteValue(QStringLiteral("borderHover"))));
         }
         refreshPrograms();
         QString lang = activeLanguageName();
@@ -623,23 +827,72 @@ private:
         QString id;
         QString nameSource;
         QString descSource;
+        ProgramCard* frame = nullptr;
         QLabel* icon = nullptr;
         QLabel* eyebrow = nullptr;
         QLabel* title = nullptr;
         QLabel* desc = nullptr;
         QLabel* status = nullptr;
         QPushButton* button = nullptr;
+        QLabel* engineLabel = nullptr;
+        QComboBox* engine = nullptr;
+        QLabel* threadsLabel = nullptr;
+        QSpinBox* threads = nullptr;
+        QCheckBox* autoThreads = nullptr;
     };
 
     void refreshPrograms() {
         for (Card& c : m_cards) {
-            const QString exe = ps::findProgramBinary(c.id);
-            c.status->setProperty("built", !exe.isEmpty());
-            c.status->setText((exe.isEmpty() ? QStringLiteral("○ ") : QStringLiteral("● "))
-                + ps::tr(exe.isEmpty() ? QString::fromUtf8("未构建") : QString::fromUtf8("已构建")));
+            const QString gpuExe = programBinaryForEngine(c.id, QStringLiteral("gpu"));
+            const QString cpuExe = programBinaryForEngine(c.id, QStringLiteral("cpu"));
+            const bool gpuOk = !gpuExe.isEmpty();
+            const bool cpuOk = !cpuExe.isEmpty();
+            LaunchSettings s = loadLaunchSettings(c.id);
+            QString engine = s.engine;
+            if (engine == QLatin1String("cpu") && !cpuOk && gpuOk) engine = QStringLiteral("gpu");
+            if (engine == QLatin1String("gpu") && !gpuOk && cpuOk) engine = QStringLiteral("cpu");
+            {
+                const QSignalBlocker b1(c.engine), b2(c.threads), b3(c.autoThreads);
+                if (auto* model = qobject_cast<QStandardItemModel*>(c.engine->model())) {
+                    if (QStandardItem* g = model->item(c.engine->findData(QStringLiteral("gpu")))) g->setEnabled(gpuOk);
+                    if (QStandardItem* cpu = model->item(c.engine->findData(QStringLiteral("cpu")))) cpu->setEnabled(cpuOk);
+                }
+                c.engine->setCurrentIndex(c.engine->findData(engine));
+                c.threads->setRange(1, hostThreadCount());
+                c.threads->setValue(qBound(1, s.threads, hostThreadCount()));
+                c.autoThreads->setChecked(s.autoThreads);
+                const bool cpu = (engine == QLatin1String("cpu"));
+                c.autoThreads->setEnabled(cpu);
+                c.threads->setEnabled(cpu && !s.autoThreads);
+            }
+            const bool anyOk = gpuOk || cpuOk;
+            c.status->setProperty("built", anyOk);
+            c.status->setText((anyOk ? QStringLiteral("● ") : QStringLiteral("○ "))
+                + ps::tr(anyOk ? QString::fromUtf8("已构建") : QString::fromUtf8("未构建")));
             repolish(c.status);
-            c.status->setToolTip(exe.isEmpty()
-                ? ps::tr(QString::fromUtf8("未找到可执行文件。请在仓库根目录运行 ./build.sh 构建全部程序。")) : exe);
+            QString tip;
+            tip += ps::tr(QString::fromUtf8("GPU：")) + (gpuOk ? gpuExe : ps::tr(QString::fromUtf8("(未构建)")));
+            tip += QStringLiteral("\n") + ps::tr(QString::fromUtf8("CPU：")) + (cpuOk ? cpuExe : ps::tr(QString::fromUtf8("(未构建)")));
+            if (!anyOk)
+                tip = ps::tr(QString::fromUtf8("未找到可执行文件。请在仓库根目录运行 ./build.sh 构建全部程序。"));
+            c.status->setToolTip(tip);
+            c.engine->setToolTip(tip);
+        }
+    }
+
+    void onCardSettingsChanged(const QString& id) {
+        for (Card& c : m_cards) {
+            if (c.id != id) continue;
+            LaunchSettings s;
+            s.engine = c.engine->currentData().toString();
+            if (s.engine.isEmpty()) s.engine = QStringLiteral("gpu");
+            s.threads = c.threads->value();
+            s.autoThreads = c.autoThreads->isChecked();
+            saveLaunchSettings(id, s);
+            const bool cpu = (s.engine == QLatin1String("cpu"));
+            c.autoThreads->setEnabled(cpu);
+            c.threads->setEnabled(cpu && !s.autoThreads);
+            return;
         }
     }
 
@@ -657,15 +910,15 @@ private:
     void launch(const QString& id) {
         const ProgramDef* def = findProgramDef(id);
         const QString name = def ? ps::tr(def->name) : id;
-        const QString exe = ps::findProgramBinary(id);
-        if (exe.isEmpty()) {
+        const ProgramStart start = resolveProgramStart(id);
+        if (start.exe.isEmpty()) {
             QMessageBox::warning(this, ps::tr(QString::fromUtf8("未找到程序")),
                 ps::tr(QString::fromUtf8("未找到 %1 的可执行文件。\n\n请在仓库根目录运行 ./build.sh 构建全部程序。")).arg(name));
             return;
         }
-        if (!QProcess::startDetached(exe, QStringList(), QFileInfo(exe).absolutePath())) {
+        if (!QProcess::startDetached(start.exe, start.args, QFileInfo(start.exe).absolutePath())) {
             QMessageBox::warning(this, ps::tr(QString::fromUtf8("启动失败")),
-                ps::tr(QString::fromUtf8("无法启动 %1：\n%2")).arg(name, exe));
+                ps::tr(QString::fromUtf8("无法启动 %1：\n%2")).arg(name, start.exe));
         }
     }
 
@@ -678,24 +931,49 @@ private:
     QVector<Card> m_cards;
 };
 
+// 终端安全输出: 转义控制字符 (ESC/C0/C1/换行) 并限制长度, 避免插件元数据注入终端控制序列。
+QString terminalSafe(const QString& in) {
+    QString out;
+    out.reserve(in.size());
+    for (const QChar ch : in) {
+        const ushort u = ch.unicode();
+        if (u == 0x1b) out += QStringLiteral("\\e");
+        else if (u == '\n') out += QStringLiteral("\\n");
+        else if (u == '\r') out += QStringLiteral("\\r");
+        else if (u == '\t') out += QStringLiteral("\\t");
+        else if (u < 0x20 || (u >= 0x7f && u <= 0x9f))
+            out += QStringLiteral("\\x") + QString::number(u, 16).rightJustified(2, QLatin1Char('0'));
+        else out += ch;
+        if (out.size() >= 512) { out += QStringLiteral("..."); break; }
+    }
+    return out;
+}
+
 void printList() {
     QTextStream out(stdout);
     out.setCodec("UTF-8");
     out << QString::fromUtf8("程序:\n");
     for (const ProgramDef& d : programDefs()) {
-        const QString bin = ps::findProgramBinary(d.id);
-        out << QStringLiteral("  ") << d.id << QStringLiteral("  ") << d.name << QStringLiteral("  ")
-            << (bin.isEmpty() ? QString::fromUtf8("(未构建)") : bin) << QStringLiteral("\n");
+        const QString gpu = programBinaryForEngine(d.id, QStringLiteral("gpu"));
+        const QString cpu = programBinaryForEngine(d.id, QStringLiteral("cpu"));
+        const LaunchSettings s = loadLaunchSettings(d.id);
+        out << QStringLiteral("  ") << d.id << QStringLiteral("  ") << d.name
+            << QStringLiteral("  [engine=") << s.engine
+            << QStringLiteral(", threads=") << (s.autoThreads ? QStringLiteral("auto") : QString::number(s.threads))
+            << QStringLiteral("]") << QStringLiteral("\n");
+        out << QStringLiteral("      GPU: ") << (gpu.isEmpty() ? QString::fromUtf8("(未构建)") : gpu) << QStringLiteral("\n");
+        out << QStringLiteral("      CPU: ") << (cpu.isEmpty() ? QString::fromUtf8("(未构建)") : cpu) << QStringLiteral("\n");
     }
     out << QString::fromUtf8("插件 (") << ps::plugins().size() << QString::fromUtf8("):\n");
     for (const ps::PluginInfo& p : ps::plugins()) {
-        out << QStringLiteral("  [") << p.type << QStringLiteral("] ") << p.id << QStringLiteral(" ")
-            << p.version << QStringLiteral("  ") << p.name << QStringLiteral("  <- ") << p.sourcePath << QStringLiteral("\n");
+        out << QStringLiteral("  [") << terminalSafe(p.type) << QStringLiteral("] ") << terminalSafe(p.id)
+            << QStringLiteral(" ") << terminalSafe(p.version) << QStringLiteral("  ") << terminalSafe(p.name)
+            << QStringLiteral("  <- ") << terminalSafe(p.sourcePath) << QStringLiteral("\n");
     }
     const QStringList errs = ps::pluginErrors();
     if (!errs.isEmpty()) {
         out << QString::fromUtf8("插件错误:\n");
-        for (const QString& e : errs) out << QStringLiteral("  ") << e << QStringLiteral("\n");
+        for (const QString& e : errs) out << QStringLiteral("  ") << terminalSafe(e) << QStringLiteral("\n");
     }
     QString lang = activeLanguageName();
     if (lang.isEmpty()) lang = QString::fromUtf8("简体中文(内置)");
@@ -747,13 +1025,13 @@ int main(int argc, char** argv) {
     }
     if (parser.isSet(openOpt)) {
         const QString id = normalizeProgramId(parser.value(openOpt));
-        const QString exe = ps::findProgramBinary(id);
-        if (exe.isEmpty()) {
+        const ProgramStart start = resolveProgramStart(id);
+        if (start.exe.isEmpty()) {
             fprintf(stderr, "error: program not built: %s\n", id.toUtf8().constData());
             return 1;
         }
-        if (!QProcess::startDetached(exe, QStringList(), QFileInfo(exe).absolutePath())) {
-            fprintf(stderr, "error: failed to start: %s\n", exe.toUtf8().constData());
+        if (!QProcess::startDetached(start.exe, start.args, QFileInfo(start.exe).absolutePath())) {
+            fprintf(stderr, "error: failed to start: %s\n", start.exe.toUtf8().constData());
             return 1;
         }
         return 0;

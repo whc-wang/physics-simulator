@@ -6,6 +6,9 @@
 // 世界坐标: 屏幕高度对应 2/zoom 个世界单位
 namespace sim {
 
+// 粒子物理模式 (3D 直和) 为 O(N²) 计算; 存档恢复时限制粒子数, 避免超大存档卡死 GPU。
+constexpr int MAX_PARTICLE_BODIES = 8192;
+
 struct Stats {
   int n = 0;          // 天体数
   int nodes = 0;      // BH 节点数 (直和时为 0)
@@ -76,6 +79,13 @@ bool light_merge();
 // 粒子密度 ρ: 碰撞半径 r = 0.0032·∛(m/ρ)。ρ 越大同质量半径越小, ρ=1 为原版表现。
 void set_rho(float rho);
 float rho();
+
+// CPU 引擎 (独立二进制 micro-particles-cpu): GPU 版这些函数为空操作/返回 false。
+bool cpu_engine();
+void set_cpu_threads(int threads);
+int cpu_threads();
+void set_cpu_auto_threads(bool on);
+bool cpu_auto_threads();
 
 // ---- 存档物理参数元数据 (NBSV v4, 固定 128 字节) ----
 // 保存"当前选中的物理/模拟参数"：引力 G、软化 eps、时间流速、空间边界、粒子密度 ρ、

@@ -203,8 +203,18 @@ bool parseZip(const QByteArray& data, QVector<ZipEntry>* entries, QString* err) 
 }
 
 bool extractZip(const QString& zipPath, const QString& destDir, QString* err) {
+    constexpr qint64 MAX_ZIP_BYTES = 128LL * 1024 * 1024;
+    const QFileInfo zfi(zipPath);
+    if (zfi.exists() && zfi.size() > MAX_ZIP_BYTES) {
+        if (err) *err = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
+        return false;
+    }
     QFile zf(zipPath);
     if (!zf.open(QIODevice::ReadOnly)) { if (err) *err = QStringLiteral("无法打开 ZIP"); return false; }
+    if (zf.size() > MAX_ZIP_BYTES) {
+        if (err) *err = QStringLiteral("ZIP 文件过大 (上限 128 MiB)");
+        return false;
+    }
     const QByteArray data = zf.readAll();
     QVector<ZipEntry> entries;
     if (!parseZip(data, &entries, err)) return false;
@@ -859,10 +869,6 @@ QFrame#programCard {
     border: 1px solid @border@;
     border-radius: 14px;
 }
-QFrame#programCard:hover {
-    border-color: @borderHover@;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 @cardHoverFrom@, stop:1 @cardHoverTo@);
-}
 QLabel#launcherTitle { color: @textBright@; font-size: 26px; font-weight: 700; }
 QLabel#launcherSubtitle { color: @textMuted@; font-size: 12px; }
 QLabel#launcherSection { color: @textDim@; font-size: 11px; font-weight: 600; padding-top: 4px; }
@@ -1271,6 +1277,13 @@ bool ps::importPluginZip(const QString& zipPath, QString* error) {
 }
 
 QString ps::findProgramBinary(const QString& id) {
+    return findProgramBinaryVariant(id, QString());
+}
+
+QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) {
+    // id 只允许简单标识符, 防止通过 --open 传入 ../ 之类的路径跳出受信任根目录
+    if (id.isEmpty() || id.contains('/') || id.contains('\\') || id.contains(QStringLiteral(".."))) return QString();
+    const QString suffix = variant.isEmpty() ? QString() : (QStringLiteral("-") + variant);
     QStringList names;
     QStringList envVars;
     if (id == "nbody-gravity") {
@@ -1282,39 +1295,48 @@ QString ps::findProgramBinary(const QString& id) {
     } else {
         names << id;
     }
-    for (const QString& var : envVars) {
+    for (QString& name : names) name += suffix;
+    for (QString var : envVars) {
+        if (!variant.isEmpty()) {
+            var.chop(4);   // 去掉 "_BIN"
+            var += QStringLiteral("_") + variant.toUpper() + QStringLiteral("_BIN");
+        }
         const QString v = qEnvironmentVariable(var.toUtf8().constData());
         if (!v.isEmpty()) {
             QFileInfo fi(v);
             if (fi.isFile() && fi.isExecutable()) return fi.absoluteFilePath();
         }
     }
-    QStringList bases;
-    bases << QCoreApplication::applicationDirPath() << QDir::currentPath();
-    for (const QString& base : bases) {
+    // 默认只信任程序自身所在目录及其上级 (安装/仓库布局)。当前目录搜索需显式启用,
+    // 避免从不可信工作目录意外执行同名程序; 环境变量覆盖是显式入口。
+    QStringList roots;
+    roots << QCoreApplication::applicationDirPath();
+    const QString dev = qEnvironmentVariable("PHYSICS_SIM_DEV_SEARCH");
+    if (!dev.isEmpty() && dev != "0") roots << QDir::currentPath();
+    QSet<QString> visited;
+    for (const QString& base : roots) {
         QDir d(base);
-        for (int up = 0; up < 7; ++up) {
+        for (int up = 0; up < 8; ++up) {
             const QString a = d.absolutePath();
-            for (const QString& name : names) {
-                const QStringList cands = {
-                    a + QStringLiteral("/programs/") + id + QStringLiteral("/qt/") + name,
-                    a + QStringLiteral("/programs/") + id + QStringLiteral("/") + name,
-                    a + QStringLiteral("/") + id + QStringLiteral("/qt/") + name,
-                    a + QStringLiteral("/") + id + QStringLiteral("/") + name,
-                    a + QStringLiteral("/") + name,
-                    a + QStringLiteral("/bin/") + name,
-                };
-                for (const QString& c : cands) {
-                    QFileInfo fi(c);
-                    if (fi.isFile() && fi.isExecutable()) return fi.absoluteFilePath();
+            if (!visited.contains(a)) {
+                visited.insert(a);
+                for (const QString& name : names) {
+                    const QStringList cands = {
+                        a + QStringLiteral("/programs/") + id + QStringLiteral("/qt/") + name,
+                        a + QStringLiteral("/programs/") + id + QStringLiteral("/") + name,
+                        a + QStringLiteral("/") + id + QStringLiteral("/qt/") + name,
+                        a + QStringLiteral("/") + id + QStringLiteral("/") + name,
+                        a + QStringLiteral("/") + name,
+                        a + QStringLiteral("/bin/") + name,
+                    };
+                    for (const QString& c : cands) {
+                        QFileInfo fi(c);
+                        if (fi.isFile() && fi.isExecutable()) return fi.absoluteFilePath();
+                    }
                 }
             }
             if (!d.cdUp()) break;
         }
-    }
-    for (const QString& name : names) {
-        const QString found = QStandardPaths::findExecutable(name);
-        if (!found.isEmpty()) return found;
     }
     return QString();
 }

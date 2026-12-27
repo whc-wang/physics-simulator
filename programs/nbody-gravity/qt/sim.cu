@@ -1484,7 +1484,7 @@ static bool valid_physics_params(const PhysicsParams& p) {
   if (p.cloudCount < 1 || p.cloudCount > 1000000) return false;
   if (p.nebulaN < 0 || p.universeN < 0 || p.nebulaN > 100000000 || p.universeN > 100000000) return false;
   if (p.particleN < 1 || p.particleN > 100000000) return false;
-  if (p.fireSpecies < 0 || p.fireSpecies > 64) return false;
+  if (p.fireSpecies < 0 || p.fireSpecies > 12) return false;
   if (p.fireCount < 0 || p.fireCount > 100000) return false;
   if (p.fireRU < 0 || p.fireRU > 100 || p.fireRD < 0 || p.fireRD > 100 ||
       p.fireRE < 0 || p.fireRE > 100) return false;
@@ -1562,13 +1562,15 @@ int load_state(FILE* fp) {
     return -1;
   }
   // 探长度: cur 已在头部(+参数块)之后, end-cur 即 body 字节数
-  long cur = ftell(fp);
-  fseek(fp, 0, SEEK_END);
-  long end = ftell(fp);
-  fseek(fp, cur, SEEK_SET);
-  long nbytes = end - cur;
+  const long cur = ftell(fp);
+  if (cur < 0 || fseek(fp, 0, SEEK_END) != 0) return -1;
+  const long end = ftell(fp);
+  if (end < 0 || fseek(fp, cur, SEEK_SET) != 0) return -1;
+  const long nbytes = end - cur;
   if (nbytes < 0 || nbytes % stride != 0) return -1;
-  int n = (int)(nbytes / stride);
+  const long long count = (long long)(nbytes / stride);
+  if (count > (long long)g_maxN) return -1;
+  const int n = (int)count;
   if (n == 0) {
     g_n = 0; g_heavyCount = 0;   // 空档也重置重天体计数, 保持状态一致
     g_daysValue = exactDays; g_loadedDays = exactDays; g_treeValid = false;
@@ -1798,6 +1800,13 @@ void set_light_merge(bool on) { g_lightMerge = on; }
 bool light_merge() { return g_lightMerge; }
 void set_rho(float r) { g_rho = (r > 1e-3f) ? r : 1e-3f; }
 float rho() { return g_rho; }
+
+// GPU 引擎: CPU 专用设置接口为空操作。
+bool cpu_engine() { return false; }
+void set_cpu_threads(int) {}
+int cpu_threads() { return 0; }
+void set_cpu_auto_threads(bool) {}
+bool cpu_auto_threads() { return false; }
 
 int preview(float x0, float y0, float vx0, float vy0, float dt, int steps, float g, float eps) {
   static int* d_pnc = nullptr;

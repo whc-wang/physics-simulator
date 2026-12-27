@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qt5 + CUDA 构建 (可移植: 自动探测 nvcc 与 GPU 架构)
+# Qt5 构建: GPU (CUDA) 与 CPU (AVX2 + OpenMP) 两个引擎
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,9 +23,26 @@ ARCH=${ARCH:-sm_86}
 
 # 仓库公共模块 (统一主题 / 语言插件 / UI 插件)。
 COMMON=../../../common
-QT=$(pkg-config --cflags --libs Qt5Widgets)
+read -r -a QT_FLAGS <<< "$(pkg-config --cflags --libs Qt5Widgets)"
 OUT=${OUT:-nbody-gravity}           # 输出名: 默认 nbody-gravity
-SRCS=${SRCS:-"sim.cu main.cpp $COMMON/ps_common.cpp"}   # 源文件集: 可覆盖
+read -r -a SRCS_ARR <<< "${SRCS:-sim.cu main.cpp $COMMON/ps_common.cpp}"   # 源文件集: 可覆盖
 echo "building: nvcc=$NVCC arch=$ARCH -> $OUT"
-"$NVCC" -O3 -std=c++17 -arch="$ARCH" -Xcompiler -fPIC -I"$COMMON" $QT $SRCS -o "$OUT" -lGL -lz
+"$NVCC" -O3 -std=c++17 -arch="$ARCH" -Xcompiler "-fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat=2 -Wformat-security" \
+  -I"$COMMON" "${QT_FLAGS[@]}" "${SRCS_ARR[@]}" -o "$OUT" -lGL -lz
 echo "OK: $(stat -c%s "$OUT") bytes"
+
+# ---- CPU 引擎 (独立二进制, 不依赖 CUDA; 用 g++ + AVX2/FMA + OpenMP) ----
+CPU_CXX=${CPU_CXX:-g++}
+CPU_OUT=${CPU_OUT:-nbody-gravity-cpu}
+# 优化挡位可覆盖: CPU_FLAGS="-O3 -mavx2 -mfma -fopenmp -funroll-loops" ./build.sh
+CPU_FLAGS=${CPU_FLAGS:-"-O3 -mavx2 -mfma -fopenmp -funroll-loops"}
+command -v "$CPU_CXX" >/dev/null 2>&1 || { echo "error: $CPU_CXX not found" >&2; exit 1; }
+read -r -a CPU_FLAGS_ARR <<< "$CPU_FLAGS"
+read -r -a CPU_CFLAGS <<< "$(pkg-config --cflags Qt5Widgets)"
+read -r -a CPU_LIBS <<< "$(pkg-config --libs Qt5Widgets)"
+CPU_SRCS=(sim_cpu.cpp main.cpp "$COMMON/ps_common.cpp")
+echo "building cpu: $CPU_CXX $CPU_FLAGS -> $CPU_OUT"
+"$CPU_CXX" "${CPU_FLAGS_ARR[@]}" -std=c++17 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2 -pie \
+  -Wformat=2 -Wformat-security -I"$COMMON" "${CPU_CFLAGS[@]}" \
+  "${CPU_SRCS[@]}" -o "$CPU_OUT" "${CPU_LIBS[@]}" -lGL -lz
+echo "OK: $(stat -c%s "$CPU_OUT") bytes (cpu)"

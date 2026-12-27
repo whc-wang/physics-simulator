@@ -59,12 +59,18 @@ eps=0.06/bound=50，`disk` 对齐 `--bench` 默认 eps=0.03/bound=30；见「性
 ### Qt 桌面版（推荐）
 
 依赖：Qt5（`libqt5widgets5` / `qtbase5-dev`）、CUDA Toolkit、NVIDIA GPU（计算能力 ≥ 3.5，建议 Ampere+）。
+CPU 引擎额外需要支持 AVX2/FMA 的 x86-64 CPU 与带 OpenMP 的 g++（不依赖 CUDA）。
 
 ```bash
 cd qt
 ./build.sh          # 自动探测 nvcc 与 GPU 架构; 可用 NVCC=... ARCH=sm_89 覆盖
-./micro-particles           # 或 ./micro-particles --preset 3 --nebula 100000
+                    # 同时用 g++ 构建 CPU 引擎 micro-particles-cpu (AVX2+FMA+OpenMP)
+./micro-particles           # GPU 引擎; 或 ./micro-particles --preset 3 --nebula 100000
+./micro-particles-cpu   # CPU 引擎; --threads N|auto 选择并行线程数
 ```
+
+CPU 引擎与 GPU 引擎共用同一套 `sim::` 接口、物理参数与 NBSV v4 存档；优化挡位默认
+`-O3 -mavx2 -mfma -fopenmp -funroll-loops`（`CPU_FLAGS="..."` 可覆盖），可用 `qt/cpu_bench.cpp` 复现基准。
 
 常用命令行参数：`--bench N 秒数`（基准模式）、`--nophys`（冻结物理只测渲染）、
 `--light-merge`（轻粒子也合并）、`--rho F`（粒子密度）、`--nebula N`（星云粒子数）、`--universe N`（宇宙粒子数，与星云独立）、`--png 路径`（自截屏）。

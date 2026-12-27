@@ -102,6 +102,9 @@ static bool g_noautospeed = false; // 关闭自动限速 (默认开启)
 static bool g_lightmerge = false;  // 轻粒子 (星云) 是否参与碰撞合并 (命令行初值, UI 可切换)
 static float g_rho = 1.0f;         // 粒子密度: 碰撞半径 r=0.0032·∛(m/ρ), ρ=1 为原版
 static float g_lastLimiter = 1.f;  // 最近一帧的限速系数, 供 HUD 显示
+// CPU 引擎并行线程 (--threads N|auto); GPU 引擎忽略该参数
+static int g_cpuThreads = 0;
+static bool g_cpuThreadsAuto = false;
 // ---- 存档/读档 ----
 static bool g_nowindow = false;   // 无窗口模式 (配合 --save/--loop-save 脚本化)
 static double g_saveAt = -1;      // --save t: t 秒后保存一次
@@ -1074,14 +1077,15 @@ void GLView::paintGL() {
   g_frameCount++;
 
   if (!g_bench && g_stats && (g_frameCount % 15 == 0)) {
-    char buf[256];
-    char limStr[32] = "";
+    QString limStr;
     if (g_lastLimiter < 0.999f)
-      snprintf(limStr, sizeof(limStr), ps::tr(QString::fromUtf8(" | 限速 x%.2f")).toUtf8().constData(), g_lastLimiter);
-    snprintf(buf, sizeof(buf), ps::tr(QString::fromUtf8("天体 %d | FPS %.0f\n%s | 步 %.2f ms%s\n节点 %d | 光晕 x%.1f")).toUtf8().constData(),
-             n, fps, st.mode ? "Barnes-Hut" : ps::tr(QString::fromUtf8("直和")).toUtf8().constData(),
-             st.step_ms, limStr, st.nodes, effQuad);
-    g_stats->setText(QString::fromUtf8(buf));
+      limStr = ps::tr(QString::fromUtf8(" | 限速 x%1")).arg(g_lastLimiter, 0, 'f', 2);
+    const QString modeStr = st.mode ? QStringLiteral("Barnes-Hut") : ps::tr(QString::fromUtf8("直和"));
+    QString text = ps::tr(QString::fromUtf8("天体 %1 | FPS %2\n%3 | 步 %4 ms%5\n节点 %6 | 光晕 x%7"))
+        .arg(n).arg(fps, 0, 'f', 0).arg(modeStr).arg(st.step_ms, 0, 'f', 2)
+        .arg(limStr).arg(st.nodes).arg(effQuad, 0, 'f', 1);
+    if (sim::cpu_engine()) text += QStringLiteral(" | CPU %1T").arg(sim::cpu_threads());
+    g_stats->setText(text);
   }
 }
 
@@ -1192,7 +1196,8 @@ static void print_help() {
     "  --universe N          宇宙预设粒子数 1e3~引擎上限 (默认 20000, 与星云独立)\n"
     "  --add N               追加 N 个盘面粒子\n"
     "  --rho F               粒子密度 (碰撞/渲染半径 r=k·∛(m/ρ))\n"
-    "  --light-merge         轻粒子也参与碰撞合并\n"
+    "  --threads N|auto      CPU 引擎并行线程数 (auto=启动时实测并选择最快线程数; 默认全部核心)\n"
+    "                      (CPU 引擎为独立二进制 nbody-gravity-cpu, 由 build.sh 生成)\n"
     "\n渲染/基准:\n"
     "  --bench N 秒          基准模式: N 粒子跑指定秒数后输出统计并退出\n"
     "  --nophys              基准时冻结物理只测渲染\n"
@@ -1214,7 +1219,9 @@ static void print_help() {
 // 用另一个二进制替换当前进程 (execv)。exec 会销毁本进程的 GL/CUDA 上下文,
 // 内核回收显存, 无需手动清理。失败 (返回) 时弹框提示。
 static bool relaunchAs(const char* binName) {
-  const QString exe = ps::findProgramBinary(QString::fromUtf8(binName));
+  // 保持当前引擎: CPU 进程切到 CPU 变体, GPU 进程切到 GPU 变体
+  const QString exe = ps::findProgramBinaryVariant(QString::fromUtf8(binName),
+      sim::cpu_engine() ? QStringLiteral("cpu") : QString());
   if (!QFile::exists(exe)) {
     QMessageBox::warning(nullptr, ps::tr(QString::fromUtf8("切换程序")),
         ps::tr(QString::fromUtf8("未找到 %1。\n\n请在仓库根目录运行 ./build.sh 构建两个子程序。"))
@@ -1299,6 +1306,18 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--save") && i + 1 < argc) g_saveAt = atof(argv[i+1]);
     if (!strcmp(argv[i], "--loop-save") && i + 1 < argc) g_loopSave = atof(argv[i+1]);
     if (!strcmp(argv[i], "--stdout")) g_stdout = true;
+    if (!strcmp(argv[i], "--threads")) {
+      if (i + 1 >= argc) { fprintf(stderr, "error: --threads 需要 N 或 auto\n"); return 1; }
+      const char* tv = argv[++i];
+      if (!strcmp(tv, "auto")) { g_cpuThreadsAuto = true; g_cpuThreads = 0; }
+      else {
+        double v = 0;
+        if (!parse_bounded_arg(tv, 1.0, 1024.0, v) || v != (double)(long long)v) {
+          fprintf(stderr, "error: --threads 需为 1~1024 的整数或 auto\n"); return 1;
+        }
+        g_cpuThreads = (int)v; g_cpuThreadsAuto = false;
+      }
+    }
   }
   QSurfaceFormat fmt;
   fmt.setVersion(3, 3);
@@ -1324,6 +1343,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "warning: --bench %d 超过引擎上限 %lld, 已钳制\n", g_benchN, g_nebulaMax);
   sim::init((int)capN);
   dbg_phase("sim-init");
+  if (g_cpuThreadsAuto) sim::set_cpu_auto_threads(true);
+  else if (g_cpuThreads > 0) sim::set_cpu_threads(g_cpuThreads);
 
   // --load-from: 读档。文件: singleShot(0) 即可。
   // stdin 管道: 对端进程可能尚未启动, 用 O_NONBLOCK + 轮询等待 (最多 5s):
