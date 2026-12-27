@@ -75,6 +75,14 @@ const ProgramDef* findProgramDef(const QString& id) {
     return nullptr;
 }
 
+// 界面/终端显示路径时把用户主目录替换为 ~, 避免暴露本机用户名
+QString displayPathForUi(const QString& path) {
+    const QString home = QDir::homePath();
+    if (!home.isEmpty() && home != QLatin1String("/") && path.startsWith(home + QLatin1Char('/')))
+        return QStringLiteral("~/") + path.mid(home.size() + 1);
+    return path;
+}
+
 QString normalizeProgramId(QString id) {
     id = id.trimmed().toLower();
     if (id == "gravity" || id == "nbody" || id == "nbodyqt") return QStringLiteral("nbody-gravity");
@@ -584,7 +592,7 @@ private:
         if (!p.author.isEmpty()) lines << (ps::tr(QString::fromUtf8("作者：")) + p.author);
         if (!p.license.isEmpty()) lines << (ps::tr(QString::fromUtf8("许可：")) + p.license);
         if (!p.locale.isEmpty()) lines << (ps::tr(QString::fromUtf8("语言：")) + p.locale);
-        lines << p.sourcePath;
+        lines << displayPathForUi(p.sourcePath);
         return lines.join(QStringLiteral("\n"));
     }
 
@@ -1063,7 +1071,7 @@ void printList() {
     for (const ps::PluginInfo& p : ps::plugins()) {
         out << QStringLiteral("  [") << terminalSafe(p.type) << QStringLiteral("] ") << terminalSafe(p.id)
             << QStringLiteral(" ") << terminalSafe(p.version) << QStringLiteral("  ") << terminalSafe(p.name)
-            << QStringLiteral("  <- ") << terminalSafe(p.sourcePath) << QStringLiteral("\n");
+            << QStringLiteral("  <- ") << terminalSafe(displayPathForUi(p.sourcePath)) << QStringLiteral("\n");
     }
     const QStringList errs = ps::pluginErrors();
     if (!errs.isEmpty()) {

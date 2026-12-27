@@ -16,6 +16,7 @@
 #include <QHash>
 #include <QIcon>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -162,6 +163,8 @@ struct ZipEntry {
     quint32 localOffset = 0;
 };
 
+constexpr int MAX_ZIP_ENTRIES = 1000;
+
 bool parseZip(const QByteArray& data, QVector<ZipEntry>* entries, QString* err) {
     if (data.size() < 22) { if (err) *err = QStringLiteral("ZIP 太小"); return false; }
     int eocd = -1;
@@ -184,10 +187,14 @@ bool parseZip(const QByteArray& data, QVector<ZipEntry>* entries, QString* err) 
         if (err) *err = QStringLiteral("ZIP 中央目录越界");
         return false;
     }
+    // 条目数上限在解析前检查, 避免按 count 无条件建表
+    if (count > MAX_ZIP_ENTRIES) { if (err) *err = QStringLiteral("ZIP 文件数过多"); return false; }
     entries->clear();
+    entries->reserve(count);
     int pos = static_cast<int>(cdOffset);
     const int end = static_cast<int>(cdOffset + cdSize);
     for (int i = 0; i < count; ++i) {
+        if (entries->size() >= MAX_ZIP_ENTRIES) { if (err) *err = QStringLiteral("ZIP 文件数过多"); return false; }
         if (pos + 46 > end || rd32(data, pos) != 0x02014b50u) {
             if (err) *err = QStringLiteral("ZIP 中央目录损坏");
             return false;
@@ -218,7 +225,7 @@ bool extractZipData(const QByteArray& data, const QString& destDir, QString* err
     }
     QVector<ZipEntry> entries;
     if (!parseZip(data, &entries, err)) return false;
-    if (entries.size() > 1000) { if (err) *err = QStringLiteral("ZIP 文件数过多"); return false; }
+    if (entries.size() > MAX_ZIP_ENTRIES) { if (err) *err = QStringLiteral("ZIP 文件数过多"); return false; }
     const quint64 MAX_TOTAL = 64ull * 1024ull * 1024ull;
     const quint64 MAX_ONE = 32ull * 1024ull * 1024ull;
     quint64 total = 0;
@@ -496,7 +503,61 @@ QString qssFontFamilyRule() {
     return QStringLiteral("font-family: \"%1\";").arg(f);
 }
 
+// 错误信息脱敏: 把用户主目录替换为 ~, 避免界面/日志暴露本机用户名与绝对路径
+QString redactHome(QString s) {
+    const QString home = QDir::homePath();
+    if (!home.isEmpty() && home != QLatin1String("/")) s.replace(home, QStringLiteral("~"));
+    return s;
+}
+
 // ---- meta.json 解析与校验 ----
+
+// 图片解码前置校验: 只读头部尺寸, 不解码像素; 限制单边 4096、总像素 <= 16M、文件 <= 32 MiB
+constexpr int MAX_IMAGE_DIM = 4096;
+constexpr qint64 MAX_IMAGE_PIXELS = 16LL * 1024 * 1024;
+constexpr qint64 MAX_IMAGE_FILE_BYTES = 32LL * 1024 * 1024;
+bool imageWithinLimits(const QString& path) {
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) return false;
+    if (fi.size() <= 0 || fi.size() > MAX_IMAGE_FILE_BYTES) return false;
+    QImageReader reader(path);
+    if (!reader.canRead()) return false;
+    const QSize sz = reader.size();
+    if (!sz.isValid() || sz.width() <= 0 || sz.height() <= 0) return false;
+    if (sz.width() > MAX_IMAGE_DIM || sz.height() > MAX_IMAGE_DIM) return false;
+    if (static_cast<qint64>(sz.width()) * static_cast<qint64>(sz.height()) > MAX_IMAGE_PIXELS) return false;
+    return true;
+}
+
+QString resolveQssUrls(QString css, const QString& rootDir);
+
+// 校验 QSS 中引用的本地图片 (先经 resolveQssUrls 归一化到插件根目录内, 外部/越界引用会被清空)
+bool validateQssImages(const QString& css, const QString& rootDir, QString* err) {
+    const QString resolved = resolveQssUrls(css, rootDir);
+    int pos = 0;
+    while (true) {
+        const int startUrl = resolved.indexOf(QStringLiteral("url("), pos);
+        if (startUrl < 0) break;
+        const int start = startUrl + 4;
+        const int end = resolved.indexOf(QStringLiteral(")"), start);
+        if (end < 0) break;
+        QString raw = resolved.mid(start, end - start).trimmed();
+        pos = end + 1;
+        if (raw.size() >= 2 && ((raw.startsWith(QLatin1Char('"')) && raw.endsWith(QLatin1Char('"')))
+                             || (raw.startsWith(QLatin1Char('\'')) && raw.endsWith(QLatin1Char('\''))))) {
+            raw = raw.mid(1, raw.size() - 2).trimmed();
+        }
+        if (raw.isEmpty()) continue;
+        const QFileInfo fi(raw);
+        if (!fi.isAbsolute()) continue;   // 已被清空或非本地资源
+        if (!fi.exists()) continue;       // 缺失图片不阻断加载
+        if (!fi.isFile() || !imageWithinLimits(raw)) {
+            if (err) *err = QStringLiteral("图片尺寸过大或无法解码: ") + fi.fileName();
+            return false;
+        }
+    }
+    return true;
+}
 
 bool parsePluginDir(const QString& rootDir, const QString& sourcePath, ps::PluginInfo* out, QString* err) {
     *out = ps::PluginInfo();
@@ -573,18 +634,30 @@ bool parsePluginDir(const QString& rootDir, const QString& sourcePath, ps::Plugi
                 if (err) *err = QStringLiteral("ui.stylesheet 必须位于 ui/ 目录") + QStringLiteral(": ") + out->stylesheet;
                 return false;
             }
-            if (!QFileInfo(rootDir + "/" + out->stylesheet).isFile()) {
+            const QString cssPath = rootDir + "/" + out->stylesheet;
+            if (!QFileInfo(cssPath).isFile()) {
                 if (err) *err = QStringLiteral("ui.stylesheet 文件不存在: ") + out->stylesheet;
                 return false;
             }
+            QFile cssFile(cssPath);
+            if (!cssFile.open(QIODevice::ReadOnly)) {
+                if (err) *err = QStringLiteral("ui.stylesheet 无法读取: ") + out->stylesheet;
+                return false;
+            }
+            if (!validateQssImages(QString::fromUtf8(cssFile.readAll()), rootDir, err)) return false;
         }
         if (!out->logo.isEmpty()) {
             if (!isSafeRelativePath(out->logo) || !out->logo.startsWith(out->imagesDir + "/")) {
                 if (err) *err = QStringLiteral("ui.logo 必须位于 ") + out->imagesDir + QStringLiteral("/ 目录: ") + out->logo;
                 return false;
             }
-            if (!QFileInfo(rootDir + "/" + out->logo).isFile()) {
+            const QString logoPath = rootDir + "/" + out->logo;
+            if (!QFileInfo(logoPath).isFile()) {
                 if (err) *err = QStringLiteral("ui.logo 文件不存在: ") + out->logo;
+                return false;
+            }
+            if (!imageWithinLimits(logoPath)) {
+                if (err) *err = QStringLiteral("ui.logo 尺寸过大或无法解码: ") + out->logo;
                 return false;
             }
         }
@@ -1114,6 +1187,7 @@ QString ps::uiLogoPath() {
 QPixmap ps::uiLogoPixmap() {
     const QString path = uiLogoPath();
     if (path.isEmpty()) return QPixmap();
+    if (!imageWithinLimits(path)) return QPixmap();   // 防御性复查: 不解码超限图片
     return QPixmap(path);
 }
 
@@ -1259,12 +1333,12 @@ bool ps::refreshPlugins() {
             const QString dest = cache + QStringLiteral("/") + key + QStringLiteral("-") + QString::number(cacheIndex++);
             QString e;
             if (!extractZip(abs, dest, &e)) {
-                g.errors.append(QStringLiteral("插件包无效: ") + abs + QStringLiteral(": ") + e);
+                g.errors.append(QStringLiteral("插件包无效: ") + QFileInfo(abs).fileName() + QStringLiteral(": ") + redactHome(e));
                 continue;
             }
             ps::PluginInfo info;
             if (!parsePluginDir(dest, abs, &info, &e)) {
-                g.errors.append(QStringLiteral("插件清单无效: ") + abs + QStringLiteral(": ") + e);
+                g.errors.append(QStringLiteral("插件清单无效: ") + QFileInfo(abs).fileName() + QStringLiteral(": ") + redactHome(e));
                 continue;
             }
             if (seenIds.contains(info.id)) continue;
@@ -1280,7 +1354,7 @@ bool ps::refreshPlugins() {
             ps::PluginInfo info;
             QString e;
             if (!parsePluginDir(subAbs, subAbs, &info, &e)) {
-                g.errors.append(QStringLiteral("插件目录清单无效: ") + subAbs + QStringLiteral(": ") + e);
+                g.errors.append(QStringLiteral("插件目录清单无效: ") + QFileInfo(subAbs).fileName() + QStringLiteral(": ") + redactHome(e));
                 continue;
             }
             if (seenIds.contains(info.id)) continue;
@@ -1329,16 +1403,16 @@ bool ps::importPluginZip(const QString& zipPath, QString* error) {
             return false;
         }
         QString e;
-        if (!extractZipData(data, tmp.path(), &e)) { if (error) *error = e; return false; }
+        if (!extractZipData(data, tmp.path(), &e)) { if (error) *error = redactHome(e); return false; }
         ps::PluginInfo info;
-        if (!parsePluginDir(tmp.path(), zipPath, &info, &e)) { if (error) *error = e; return false; }
+        if (!parsePluginDir(tmp.path(), zipPath, &info, &e)) { if (error) *error = redactHome(e); return false; }
         pluginId = info.id;
     }
     QDir().mkpath(pluginUserDir());
     const QString target = pluginUserDir() + QStringLiteral("/") + pluginId + QStringLiteral(".zip");
     QSaveFile out(target);
     if (!out.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("无法写入用户插件目录") + QStringLiteral(": ") + target;
+        if (error) *error = QStringLiteral("无法写入用户插件目录") + QStringLiteral(": ") + redactHome(target);
         return false;
     }
     if (out.write(data) != data.size() || !out.commit()) {
