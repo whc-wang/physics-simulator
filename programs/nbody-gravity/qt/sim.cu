@@ -9,6 +9,17 @@
 #include <vector>
 #include <utility>
 #include <cuda_runtime.h>
+#ifdef _WIN32
+// Windows SDK 的 GL/gl.h 依赖 windows.h 定义的类型与 WINAPI_FAMILY, CUDA 的
+// cuda_gl_interop.h 会包含 GL/gl.h, 因此需先引入 windows.h
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <cuda_gl_interop.h>
 #include <cub/cub.cuh>
 
@@ -1171,8 +1182,16 @@ void bh_accel(int n, float g, float eps2) {
 
 namespace sim {
 
-// 读 /proc/meminfo 的 MemAvailable (字节); 失败返回 0
+// 可用物理内存 (字节); 失败返回 0
 static long long host_mem_available() {
+#ifdef _WIN32
+  // Windows 无 /proc/meminfo, 使用 GlobalMemoryStatusEx
+  MEMORYSTATUSEX ms{};
+  ms.dwLength = sizeof(ms);
+  if (GlobalMemoryStatusEx(&ms)) return (long long)ms.ullAvailPhys;
+  return 0;
+#else
+  // 读 /proc/meminfo 的 MemAvailable (字节)
   std::ifstream f("/proc/meminfo");
   std::string line;
   while (std::getline(f, line)) {
@@ -1182,6 +1201,7 @@ static long long host_mem_available() {
     }
   }
   return 0;
+#endif
 }
 
 long long engine_max_bodies() {

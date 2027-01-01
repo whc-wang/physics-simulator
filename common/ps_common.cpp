@@ -39,8 +39,29 @@
 #include <QWidget>
 #include <zlib.h>
 
+#include <cerrno>
+#include <cstdio>
+#include <string>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <io.h>
+#include <fcntl.h>
+#include <cwchar>
+#else
 #include <sys/stat.h>
+#include <sys/select.h>
+#include <fcntl.h>
 #include <unistd.h>
+#endif
 
 namespace {
 
@@ -53,6 +74,7 @@ struct PsState {
     QString activeUi;
     QString fontSetting = QStringLiteral("auto");   // auto / system / 字体族
     QString systemFontFamily;                       // 启动时记录的系统默认字体族
+    QString defaultUiFontFamily;                    // 自动模式下的默认界面字体 (现代无衬线字体)
 };
 
 PsState g;
@@ -95,6 +117,55 @@ QString detectSystemLanguageId() {
         if (!id.isEmpty()) return id;
     }
     return QStringLiteral("english");
+}
+
+// ---- 默认界面字体 ----
+// 系统默认字体在中文 Windows 上常为宋体 (SimSun), 与深色主题搭配观感较差。
+// 这里按平台/当前语言挑选一款已安装的现代无衬线界面字体, 找不到时回退系统默认字体。
+bool fontFamilyInstalled(const QString& family) {
+    if (family.isEmpty()) return false;
+    static const QSet<QString> installed = [] {
+        QSet<QString> s;
+        const QStringList fams = QFontDatabase().families();
+        for (const QString& f : fams) s.insert(f.toCaseFolded());
+        return s;
+    }();
+    return installed.contains(family.toCaseFolded());
+}
+
+QString pickDefaultUiFontFamily() {
+    QStringList prefs;
+#if defined(Q_OS_WIN)
+    const QString lang = g.activeLanguage.isEmpty() ? detectSystemLanguageId() : g.activeLanguage;
+    if (lang == QStringLiteral("zh-hant")) {
+        prefs << QStringLiteral("Microsoft JhengHei UI") << QStringLiteral("Microsoft JhengHei")
+              << QStringLiteral("Microsoft YaHei UI") << QStringLiteral("Microsoft YaHei");
+    } else if (lang == QStringLiteral("english")) {
+        prefs << QStringLiteral("Segoe UI") << QStringLiteral("Microsoft YaHei UI")
+              << QStringLiteral("Microsoft YaHei");
+    } else {
+        prefs << QStringLiteral("Microsoft YaHei UI") << QStringLiteral("Microsoft YaHei")
+              << QStringLiteral("Segoe UI");
+    }
+#elif defined(Q_OS_MACOS)
+    prefs << QStringLiteral("PingFang SC") << QStringLiteral("Helvetica Neue");
+#else
+    prefs << QStringLiteral("Noto Sans CJK SC") << QStringLiteral("Noto Sans SC")
+          << QStringLiteral("Source Han Sans SC") << QStringLiteral("WenQuanYi Micro Hei")
+          << QStringLiteral("Noto Sans") << QStringLiteral("DejaVu Sans");
+#endif
+    for (const QString& fam : prefs) {
+        if (fontFamilyInstalled(fam)) return fam;
+    }
+    return QString();
+}
+
+QString defaultUiFontFamily() {
+    if (g.defaultUiFontFamily.isEmpty()) g.defaultUiFontFamily = pickDefaultUiFontFamily();
+    if (!g.defaultUiFontFamily.isEmpty()) return g.defaultUiFontFamily;
+    if (g.systemFontFamily.isEmpty())
+        g.systemFontFamily = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+    return g.systemFontFamily;
 }
 
 // 根据当前选择 (auto 或显式插件 id) 解析出有效语言插件 id。
@@ -208,7 +279,11 @@ bool parseZip(const QByteArray& data, QVector<ZipEntry>* entries, QString* err) 
         const int extraLen = rd16(data, pos + 30);
         const int commentLen = rd16(data, pos + 32);
         e.localOffset = rd32(data, pos + 42);
-        if (pos + 46 + nameLen > end) { if (err) *err = QStringLiteral("ZIP 文件名越界"); return false; }
+        // 中央目录条目必须完整落在中央目录范围内 (文件名 + extra + comment)
+        if (pos + 46 + nameLen + extraLen + commentLen > end) {
+            if (err) *err = QStringLiteral("ZIP 中央目录条目越界");
+            return false;
+        }
         e.rawName = data.mid(pos + 46, nameLen);
         e.name = QString::fromUtf8(e.rawName);
         entries->append(e);
@@ -506,7 +581,15 @@ QString qssFontFamilyRule() {
 // 错误信息脱敏: 把用户主目录替换为 ~, 避免界面/日志暴露本机用户名与绝对路径
 QString redactHome(QString s) {
     const QString home = QDir::homePath();
-    if (!home.isEmpty() && home != QLatin1String("/")) s.replace(home, QStringLiteral("~"));
+    if (!home.isEmpty() && home != QLatin1String("/")) {
+        s.replace(home, QStringLiteral("~"));
+#ifdef _WIN32
+        // Windows 下错误信息里可能是反斜杠路径, 一并脱敏
+        QString homeBs = home;
+        homeBs.replace(QLatin1Char('/'), QLatin1Char('\\'));
+        if (homeBs != home) s.replace(homeBs, QStringLiteral("~"));
+#endif
+    }
     return s;
 }
 
@@ -871,11 +954,15 @@ QString ps::systemFontFamily() {
 QString ps::effectiveFontFamily() {
     const QString sel = fontSelection();
     if (sel == QStringLiteral("system")) return systemFontFamily();
-    if (sel != QStringLiteral("auto")) return sel;
-    if (const ps::PluginInfo* p = findPlugin(g.activeUi, QStringLiteral("ui"))) {
-        if (!p->fontFamily.isEmpty()) return p->fontFamily;
+    if (sel != QStringLiteral("auto")) {
+        // 用户显式选择的字体未安装时回退默认界面字体
+        return fontFamilyInstalled(sel) ? sel : defaultUiFontFamily();
     }
-    return systemFontFamily();
+    if (const ps::PluginInfo* p = findPlugin(g.activeUi, QStringLiteral("ui"))) {
+        // 主题指定的字体未安装时 (例如 Windows 上没有 Noto Sans CJK SC) 回退默认界面字体
+        if (!p->fontFamily.isEmpty() && fontFamilyInstalled(p->fontFamily)) return p->fontFamily;
+    }
+    return defaultUiFontFamily();
 }
 
 QStringList ps::themeFonts() {
@@ -1219,6 +1306,7 @@ bool ps::setActiveLanguage(const QString& id) {
     QSettings st(configFilePath(), QSettings::IniFormat);
     st.setValue(QStringLiteral("plugins/language"), sel);
     g.activeLanguage = resolveActiveLanguageId();
+    g.defaultUiFontFamily = pickDefaultUiFontFamily();
     loadTranslationsLocked();
     return true;
 }
@@ -1375,6 +1463,8 @@ bool ps::refreshPlugins() {
         st.setValue(QStringLiteral("plugins/ui"), QString());
     }
     loadTranslationsLocked();
+    // 语言可能变化 (自动检测或手动切换), 重新解析默认界面字体
+    g.defaultUiFontFamily = pickDefaultUiFontFamily();
     return true;
 }
 
@@ -1429,6 +1519,107 @@ QString ps::findProgramBinary(const QString& id) {
 
 // 程序查找信任校验: 目录必须属于当前用户或 root, 且不能 world-writable;
 // group-writable 仅允许当前进程的 effective group (避免共享组内其他用户替换)。
+#ifdef _WIN32
+// Windows 没有 POSIX uid/gid/mode 位: 用 ACL 检查目录/文件是否被宽泛用户组 (Everyone/Users/
+// Authenticated Users/INTERACTIVE 等) 赋予写权限, 防止在共享可写目录放置恶意子程序。
+static bool winSidIsBroadUntrusted(PSID sid) {
+    if (!sid) return false;
+    LPWSTR str = nullptr;
+    if (!ConvertSidToStringSidW(sid, &str) || !str) return true;   // 无法解析时按不可信处理
+    static const wchar_t* const bad[] = {
+        L"S-1-1-0",      // Everyone
+        L"S-1-5-32-545", // BUILTIN\Users
+        L"S-1-5-11",     // Authenticated Users
+        L"S-1-5-4",      // INTERACTIVE
+        L"S-1-5-7",      // ANONYMOUS LOGON
+        L"S-1-5-32-546", // Guests
+        L"S-1-5-2",      // NETWORK
+        L"S-1-15-2-1",   // ALL APPLICATION PACKAGES
+        L"S-1-15-2-2",   // ALL RESTRICTED APPLICATION PACKAGES
+    };
+    bool badSid = false;
+    for (const wchar_t* b : bad) {
+        if (wcscmp(str, b) == 0) { badSid = true; break; }
+    }
+    LocalFree(str);
+    return badSid;
+}
+
+static bool winPathHasUntrustedWrite(const QString& path, bool isDir) {
+    const QString native = QDir::toNativeSeparators(path);
+    PSID owner = nullptr; PACL dacl = nullptr; PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc = GetNamedSecurityInfoW(
+        reinterpret_cast<LPCWSTR>(native.utf16()), SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr, &sd);
+    if (rc != ERROR_SUCCESS) return true;   // 无法读取 ACL 时按不可信处理
+    bool untrusted = false;
+    if (!dacl) {
+        untrusted = true;   // NULL DACL = 所有人可访问
+    } else {
+        ACL_SIZE_INFORMATION asi{};
+        if (!GetAclInformation(dacl, &asi, sizeof(asi), AclSizeInformation)) {
+            untrusted = true;
+        } else {
+            const DWORD baseMask = FILE_WRITE_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
+                DELETE | WRITE_DAC | WRITE_OWNER | FILE_DELETE_CHILD | GENERIC_WRITE | GENERIC_ALL;
+            const DWORD mask = isDir ? baseMask : (baseMask | FILE_APPEND_DATA);
+            for (DWORD i = 0; i < asi.AceCount && !untrusted; ++i) {
+                void* ace = nullptr;
+                if (!GetAce(dacl, i, &ace) || !ace) continue;
+                const auto* hdr = static_cast<const ACE_HEADER*>(ace);
+                if (hdr->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+                const auto* a = static_cast<const ACCESS_ALLOWED_ACE*>(ace);
+                if ((a->Mask & mask) == 0) continue;
+                PSID sid = reinterpret_cast<PSID>(const_cast<DWORD*>(&a->SidStart));
+                if (winSidIsBroadUntrusted(sid)) untrusted = true;
+            }
+        }
+    }
+    if (sd) LocalFree(sd);
+    return untrusted;
+}
+
+static bool trustedDirComponent(const QString& path) {
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isDir()) return false;
+    const QString native = QDir::toNativeSeparators(path);
+    const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    return !winPathHasUntrustedWrite(path, true);
+}
+
+static bool trustedDirChain(const QString& dir) {
+    const QString canon = QFileInfo(dir).canonicalFilePath();
+    if (canon.isEmpty()) return false;
+    QString cur = QDir::cleanPath(canon);
+    for (;;) {
+        if (!trustedDirComponent(cur)) return false;
+        const int slash = cur.lastIndexOf(QLatin1Char('/'));
+        if (slash < 0) break;
+        QString up = cur.left(slash);
+        if (up.isEmpty()) break;
+        if (up.endsWith(QLatin1Char(':'))) up += QLatin1Char('/');
+        if (up == cur) break;
+        cur = up;
+    }
+    return true;
+}
+
+static bool trustedExecutableInRoot(const QString& root, const QString& cand) {
+    const QFileInfo fi(cand);
+    if (!fi.isFile() || !fi.isExecutable()) return false;
+    const QString canonFile = fi.canonicalFilePath();
+    const QString canonRoot = QFileInfo(root).canonicalFilePath();
+    if (canonFile.isEmpty() || canonRoot.isEmpty()) return false;
+    const QString prefix = canonRoot.endsWith(QLatin1Char('/'))
+        ? canonRoot : canonRoot + QLatin1Char('/');
+    if (!canonFile.startsWith(prefix, Qt::CaseInsensitive)) return false;
+    const QString native = QDir::toNativeSeparators(canonFile);
+    const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    return !winPathHasUntrustedWrite(canonFile, false);
+}
+#else
 static bool trustedDirComponent(const QString& path) {
     struct stat st{};
     if (::stat(QFile::encodeName(path).constData(), &st) != 0) return false;
@@ -1466,6 +1657,7 @@ static bool trustedExecutableInRoot(const QString& root, const QString& cand) {
     if ((st.st_mode & S_IWGRP) && st.st_gid != ::getegid()) return false;
     return true;
 }
+#endif
 
 QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) {
     // id 只允许简单标识符, 防止通过 --open 传入 ../ 之类的路径跳出受信任根目录
@@ -1479,10 +1671,18 @@ QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) 
     } else if (id == "micro-particles") {
         names << QStringLiteral("micro-particles") << QStringLiteral("nbodyqt-test") << QStringLiteral("nbodyqt");
         envVars << QStringLiteral("PHYSICS_SIM_MICRO_BIN");
+    } else if (id == "fluid-particles") {
+        names << QStringLiteral("fluid-particles");
+        envVars << QStringLiteral("PHYSICS_SIM_FLUID_BIN");
     } else {
         names << id;
     }
-    for (QString& name : names) name += suffix;
+    for (QString& name : names) {
+        name += suffix;
+#ifdef _WIN32
+        name += QStringLiteral(".exe");
+#endif
+    }
     for (QString var : envVars) {
         if (!variant.isEmpty()) {
             var.chop(4);   // 去掉 "_BIN"
@@ -1525,4 +1725,167 @@ QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) 
         }
     }
     return QString();
+}
+
+long long ps::readStdinToTmp(FILE* out, long long maxBytes, int timeoutMs,
+                             bool* tooBig, bool* ioErr) {
+    if (tooBig) *tooBig = false;
+    if (ioErr) *ioErr = false;
+    if (!out) { if (ioErr) *ioErr = true; return 0; }
+    if (timeoutMs < 0) timeoutMs = 0;
+#ifndef _WIN32
+    int fd = fileno(stdin);
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    long long total = 0;
+    bool eof = false, big = false, err = false;
+    for (int waitMs = 0; waitMs < timeoutMs && !eof && !big && !err; waitMs += 20) {
+        fd_set rf; FD_ZERO(&rf); FD_SET(fd, &rf);
+        struct timeval tv {0, 20000};
+        if (select(fd + 1, &rf, nullptr, nullptr, &tv) <= 0) continue;
+        char tmp[65536];
+        ssize_t got = read(fd, tmp, sizeof(tmp));
+        if (got > 0) {
+            if (total + (long long)got > maxBytes) { big = true; break; }
+            if (fwrite(tmp, 1, (size_t)got, out) != (size_t)got) { err = true; break; }
+            total += got;
+        } else if (got == 0) {
+            eof = true;
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            err = true;
+        }
+    }
+    fcntl(fd, F_SETFL, fl);
+    if (tooBig) *tooBig = big;
+    if (ioErr) *ioErr = err;
+    return total;
+#else
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    if (h == INVALID_HANDLE_VALUE || h == nullptr) { if (ioErr) *ioErr = true; return 0; }
+    const int oldMode = _setmode(_fileno(stdin), _O_BINARY);
+    const DWORD type = GetFileType(h);
+    long long total = 0;
+    bool big = false, err = false;
+    char tmp[65536];
+    if (type == FILE_TYPE_PIPE) {
+        // 管道: 非阻塞窥探 + 轮询等待, 语义与 POSIX 的 O_NONBLOCK + select 一致
+        const ULONG_PTR start = GetTickCount64();
+        for (;;) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+                const DWORD e = GetLastError();
+                if (e != ERROR_BROKEN_PIPE) err = true;
+                break;
+            }
+            if (avail == 0) {
+                if (GetTickCount64() - start >= (ULONG_PTR)timeoutMs) break;
+                Sleep(20);
+                continue;
+            }
+            const DWORD want = avail > (DWORD)sizeof(tmp) ? (DWORD)sizeof(tmp) : avail;
+            DWORD got = 0;
+            if (!ReadFile(h, tmp, want, &got, nullptr)) {
+                const DWORD e = GetLastError();
+                if (e != ERROR_BROKEN_PIPE) err = true;
+                break;
+            }
+            if (got == 0) break;
+            if (total + (long long)got > maxBytes) { big = true; break; }
+            if (fwrite(tmp, 1, (size_t)got, out) != (size_t)got) { err = true; break; }
+            total += got;
+        }
+    } else if (type == FILE_TYPE_DISK) {
+        // 重定向自文件: 阻塞读到 EOF
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadFile(h, tmp, (DWORD)sizeof(tmp), &got, nullptr)) {
+                const DWORD e = GetLastError();
+                if (e != ERROR_BROKEN_PIPE && e != ERROR_HANDLE_EOF) err = true;
+                break;
+            }
+            if (got == 0) break;
+            if (total + (long long)got > maxBytes) { big = true; break; }
+            if (fwrite(tmp, 1, (size_t)got, out) != (size_t)got) { err = true; break; }
+            total += got;
+        }
+    } else {
+        // 控制台 (FILE_TYPE_CHAR) 等无法非阻塞窥探的句柄: 视为无数据 (由调用方报超时)
+        total = 0;
+    }
+    if (oldMode != -1) _setmode(_fileno(stdin), oldMode);
+    if (tooBig) *tooBig = big;
+    if (ioErr) *ioErr = err;
+    return total;
+#endif
+}
+
+void ps::setupDebugConsole() {
+#ifdef _WIN32
+    // 已重定向到文件/管道的标准流保持原样 (如 prog --debug > log.txt)
+    auto isRedirected = [](int fd) {
+        const intptr_t h = _get_osfhandle(fd);
+        if (h == -1 || h == -2) return false;
+        const DWORD t = GetFileType(reinterpret_cast<HANDLE>(h));
+        return t == FILE_TYPE_DISK || t == FILE_TYPE_PIPE;
+    };
+    const bool outRedirected = isRedirected(_fileno(stdout));
+    const bool errRedirected = isRedirected(_fileno(stderr));
+    const bool inRedirected = isRedirected(_fileno(stdin));
+    // 父进程已有控制台 (cmd / 终端) 时直接附加, 不新开窗口;
+    // 否则 (如资源管理器双击) 新建控制台窗口。
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        if (!AllocConsole()) return;
+    }
+    FILE* f = nullptr;
+    if (!outRedirected) freopen_s(&f, "CONOUT$", "w", stdout);
+    if (!errRedirected) freopen_s(&f, "CONOUT$", "w", stderr);
+    if (!inRedirected) freopen_s(&f, "CONIN$", "r", stdin);
+    // 程序以 UTF-8 编译 (/utf-8), 控制台同样切到 UTF-8, 中文日志才能正常显示
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    // 调试日志即时可见 (不等待缓冲区满)
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    setvbuf(stderr, nullptr, _IONBF, 0);
+#else
+    // 非 Windows 平台: 从终端启动本来就有终端, 无需处理
+#endif
+}
+
+QString ps::pathFromArgv(const char* arg) {
+    if (!arg) return QString();
+#ifdef _WIN32
+    return QString::fromLocal8Bit(arg);   // Windows argv 为 ANSI 代码页
+#else
+    return QString::fromUtf8(arg);        // Linux/macOS argv 为 UTF-8
+#endif
+}
+
+FILE* ps::fopenPath(const QString& path, const char* mode) {
+#ifdef _WIN32
+    const std::wstring wp = path.toStdWString();
+    const std::wstring wm = QString::fromLatin1(mode).toStdWString();
+    return _wfopen(wp.c_str(), wm.c_str());
+#else
+    return std::fopen(QFile::encodeName(path).constData(), mode);
+#endif
+}
+
+bool ps::replaceFile(const QString& src, const QString& dst) {
+#ifdef _WIN32
+    // MSVC 的 rename 在目标已存在时会失败; MoveFileExW 可原子覆盖同卷目标
+    return MoveFileExW(reinterpret_cast<const wchar_t*>(src.utf16()),
+                       reinterpret_cast<const wchar_t*>(dst.utf16()),
+                       MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(QFile::encodeName(src).constData(),
+                       QFile::encodeName(dst).constData()) == 0;
+#endif
+}
+
+bool ps::removePath(const QString& path) {
+#ifdef _WIN32
+    return _wremove(reinterpret_cast<const wchar_t*>(path.utf16())) == 0;
+#else
+    return std::remove(QFile::encodeName(path).constData()) == 0;
+#endif
 }

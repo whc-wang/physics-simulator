@@ -6,6 +6,7 @@
 /launcher/*.moc
 /programs/*/qt/nbody-gravity
 /programs/*/qt/micro-particles
+/programs/*/qt/fluid-particles
 /programs/*/qt/*-cpu
 
 # 临时存档 / 输出
@@ -19,3 +20,30 @@
 
 # 会话记录
 session-*.md
+
+# Windows / CMake 构建产物
+/build/
+/*.exe
+/programs/*/qt/*.exe
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# windeployqt 部署的 Qt 运行时 (Windows)
+/*.dll
+/iconengines/
+/imageformats/
+/platforms/
+/styles/
+/vc_redist.x64.exe
+/programs/*/qt/*.dll
+/programs/*/qt/iconengines/
+/programs/*/qt/imageformats/
+/programs/*/qt/platforms/
+/programs/*/qt/styles/
+/programs/*/qt/vc_redist.x64.exe
+
+# 本地工作区数据
+/.workbuddy-ai/

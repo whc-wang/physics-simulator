@@ -4,7 +4,7 @@
   "name": "English",
   "version": "1.0.0",
   "type": "language",
-  "description": "English translations for the launcher and both simulation programs.",
+  "description": "English translations for the launcher and all three simulation programs.",
   "author": "physics-simulator",
   "license": "MIT",
   "language": {
@@ -14,7 +14,8 @@
       "lang/common.json",
       "lang/launcher.json",
       "lang/nbody-gravity.json",
-      "lang/micro-particles.json"
+      "lang/micro-particles.json",
+      "lang/fluid-particles.json"
     ]
   }
 }

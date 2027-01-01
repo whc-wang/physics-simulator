@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <cstdio>
+
 namespace ps {
 
 inline constexpr const char* kPluginSchema = "physics-simulator.plugin/1";
@@ -106,5 +108,28 @@ bool setActiveUi(const QString& id);
 QString findProgramBinary(const QString& id);
 // 按引擎变体定位: variant 为空 = GPU 版, "cpu" = CPU 版 (<name>-cpu)。
 QString findProgramBinaryVariant(const QString& id, const QString& variant);
+
+// Windows 下 GUI 子系统程序默认没有控制台窗口。带 --debug 启动时调用本函数:
+// 若父进程已有控制台则附加到该控制台, 否则新建一个控制台窗口, 并把
+// stdout/stderr/stdin 重新绑定到控制台 (已重定向到文件/管道的流保持不变),
+// 控制台代码页切到 UTF-8 避免中文日志乱码。非 Windows 平台为空操作。
+void setupDebugConsole();
+
+// ---- 跨平台路径/文件辅助 (Windows 下使用宽字符 API, 支持中文等非 ASCII 路径) ----
+// 命令行路径参数 (argv) 转 QString: Windows 下 argv 为 ANSI 代码页, 其它平台为 UTF-8。
+QString pathFromArgv(const char* arg);
+// 按 Unicode 路径打开文件 (Windows 用 _wfopen, POSIX 用 UTF-8 路径)。
+FILE* fopenPath(const QString& path, const char* mode);
+// 原子替换目标文件 (目标已存在时覆盖; Windows 用 MoveFileExW, POSIX 用 rename)。
+bool replaceFile(const QString& src, const QString& dst);
+// 删除文件。
+bool removePath(const QString& path);
+
+// 把 stdin 的二进制数据读入已打开的临时文件 out (供 --load-from - 使用):
+// 管道场景最多等待 timeoutMs 毫秒 (发送方可能尚未启动), 读到 EOF 即结束;
+// 超过 maxBytes 或发生 I/O 错误时提前停止。返回读取到的总字节数。
+// POSIX 用 O_NONBLOCK + select 轮询, Windows 用 PeekNamedPipe 轮询。
+long long readStdinToTmp(FILE* out, long long maxBytes, int timeoutMs,
+                         bool* tooBig = nullptr, bool* ioErr = nullptr);
 
 } // namespace ps

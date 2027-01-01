@@ -37,8 +37,14 @@
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <cstdio>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#else
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -76,16 +82,29 @@ static const char* g_phase = "start";
 static void dbg_phase(const char* p) { g_phase = p; fprintf(stderr, "[phase] %s\n", p); fflush(stderr); }
 static void dbg_crash(int sig) {
   const char msg[] = "[crash] fatal signal received\n";
+#ifdef _WIN32
+  (void)!_write(_fileno(stderr), msg, (unsigned)(sizeof(msg) - 1));
+#else
   ssize_t r = write(STDERR_FILENO, msg, sizeof(msg) - 1);
   (void)r;
+#endif
   _exit(128 + sig);
 }
 static void dbg_install() {
   signal(SIGSEGV, dbg_crash);
   signal(SIGABRT, dbg_crash);
-  signal(SIGBUS, dbg_crash);
+#ifndef _WIN32
+  signal(SIGBUS, dbg_crash);   // Windows 无 SIGBUS
+#endif
   signal(SIGFPE, dbg_crash);
 }
+
+// 当前进程号: 临时文件名防并发冲突用
+#ifdef _WIN32
+static long ps_pid() { return (long)_getpid(); }
+#else
+static long ps_pid() { return (long)getpid(); }
+#endif
 
 static bool g_bench = false;
 static bool g_autotune = false;   // --autotune: 测试 CPU 线程数后退出
@@ -189,13 +208,18 @@ static bool isSafeSavePath(const QString& path) {
   if (path.isEmpty()) return false;
   const QString dir = QDir::cleanPath(QDir(savesDir()).absolutePath());
   const QString abs = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-  if (!abs.startsWith(dir + "/")) return false;
+#ifdef _WIN32
+  const Qt::CaseSensitivity cs = Qt::CaseInsensitive;   // Windows 路径大小写不敏感
+#else
+  const Qt::CaseSensitivity cs = Qt::CaseSensitive;
+#endif
+  if (!abs.startsWith(dir + "/", cs)) return false;
   if (!abs.endsWith(".save", Qt::CaseInsensitive)) return false;
   QFileInfo fi(abs);
   if (fi.exists()) {
     const QString real = fi.canonicalFilePath();
     const QString realDir = QFileInfo(dir).canonicalFilePath();
-    if (real.isEmpty() || realDir.isEmpty() || !real.startsWith(realDir + "/")) return false;
+    if (real.isEmpty() || realDir.isEmpty() || !real.startsWith(realDir + "/", cs)) return false;
   }
   return true;
 }
@@ -1856,6 +1880,9 @@ static void do_save(const char* path, bool fromUi = false) {
   }
   if (g_stdout && !fromUi) {
     // 二进制走 stdout; 日志行走 stderr, 避免污染数据流
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);   // 避免 Windows 文本模式 CRLF 转换破坏二进制存档
+#endif
     int days = sim::save_state(stdout);
     fflush(stdout);
     long bytes = days >= 0 ? (long)sim::last_save_bytes() : 0L;
@@ -1864,24 +1891,26 @@ static void do_save(const char* path, bool fromUi = false) {
     fflush(stderr);
     return;
   }
-  QString defPath = savesDir() + "/nbody.save";
-  QByteArray pbuf = (path && *path) ? QByteArray(path) : defPath.toUtf8();
-  const char* p = pbuf.constData();
-  // 原子保存: 同目录临时文件写完并 flush/close 成功后再 rename 覆盖, 防中断/并发损坏目标档
-  QByteArray tmp = pbuf + ".tmp." + QByteArray::number((qlonglong)getpid());
-  FILE* fp = fopen(tmp.constData(), "wb");
+  const QString defPath = savesDir() + "/nbody.save";
+  const QString target = (path && *path) ? QString::fromUtf8(path) : defPath;
+  const QByteArray pUtf8 = target.toUtf8();
+  const char* p = pUtf8.constData();
+  // 原子保存: 同目录临时文件写完并 flush/close 成功后再替换目标, 防中断/并发损坏目标档
+  // (路径用 Unicode 安全 API: Windows 下支持中文等非 ASCII 路径, 且目标已存在时也能覆盖)
+  const QString tmp = target + ".tmp." + QString::number((qlonglong)ps_pid());
+  FILE* fp = ps::fopenPath(tmp, "wb");
   if (!fp) { fprintf(stderr, "SAVE %s FAILED (cannot open tmp)\n", p); fflush(stderr); return; }
   int days = sim::save_state(fp);
   long bytes = days >= 0 ? (long)sim::last_save_bytes() : 0L;
   bool ioOk = (fflush(fp) == 0);
   if (fclose(fp) != 0) ioOk = false;
   bool ok = days >= 0 && ioOk;
-  if (ok && rename(tmp.constData(), p) != 0) ok = false;
-  if (!ok) { std::remove(tmp.constData()); days = -1; bytes = 0; }
+  if (ok && !ps::replaceFile(tmp, target)) ok = false;
+  if (!ok) { ps::removePath(tmp); days = -1; bytes = 0; }
   fprintf(stderr, "SAVE %s %s n=%d days=%d bytes=%ld\n", p, ok ? "ok" : "FAILED",
           sim::count(), (int)lround(g_simDays), bytes);
   fflush(stderr);
-  if (ok && !g_nowindow) recordSave(QString::fromUtf8(p), bytes, sim::count());   // 仅 GUI 记入历史 (CLI 不污染)
+  if (ok && !g_nowindow) recordSave(target, bytes, sim::count());   // 仅 GUI 记入历史 (CLI 不污染)
 }
 
 // 从已打开的流读档; srcDesc 仅用于日志
@@ -1901,6 +1930,7 @@ static void print_help() {
     "用法: micro-particles [选项]\n"
     "\n帮助:\n"
     "  -h, --help, -?        显示本帮助\n"
+    "  --debug               显示调试终端窗口 (Windows 默认无终端窗口; 其它平台无效果)\n"
     "\n窗口:\n"
     "  --no-window           无窗口模式 (只跑物理, 配合 --save/--loop-save 脚本化)\n"
     "\n存档 (二进制 NBSV v4 格式, 含当前选中的物理参数):\n"
@@ -1956,7 +1986,11 @@ static bool relaunchAs(const char* binName) {
   }
   // 预设编号在不同子程序间含义不同, 切换时不复用 --preset; 其它命令行沿用。
   std::vector<std::string> args;
+#ifdef _WIN32
+  args.push_back(exe.toLocal8Bit().toStdString());   // _execv 需要当前 ANSI 代码页路径
+#else
   args.push_back(exe.toStdString());
+#endif
   for (size_t i = 1; i < g_origArgv.size(); ++i) {
     if (g_origArgv[i] == "--preset") { ++i; continue; }
     args.push_back(g_origArgv[i]);
@@ -1966,7 +2000,12 @@ static bool relaunchAs(const char* binName) {
   for (auto& s : args) av.push_back(const_cast<char*>(s.c_str()));
   av.push_back(nullptr);
   fflush(stdout); fflush(stderr);
+#ifdef _WIN32
+  // Windows 下 _execv 语义相同: 用新映像覆盖当前进程, 成功不返回
+  _execv(av[0], av.data());
+#else
   execv(av[0], av.data());
+#endif
   const int e = errno;
   perror("execv");
   showPlainMessage(nullptr, QMessageBox::Critical, ps::tr(QString::fromUtf8("切换程序")),
@@ -2008,8 +2047,17 @@ static int run_autotune_cli() {
 }
 
 int main(int argc, char** argv) {
+  // Windows: 默认无终端窗口; 带 --debug 时附加/新建控制台并立即显示日志
+  for (int i = 1; i < argc; ++i) {
+    if (!strcmp(argv[i], "--debug")) { ps::setupDebugConsole(); break; }
+  }
   dbg_install();
   dbg_phase("main-enter");
+#if QT_VERSION >= QT_VERSION_CHECK(5, 6, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+  // 高 DPI 屏幕启用缩放与高分图标: 避免系统位图拉伸导致字体/界面发虚
+  QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+  QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+#endif
   // 保存原始 argv (QApplication 会改写 argv); 切换测试版时用它重建命令行
   for (int i = 0; i < argc; i++) g_origArgv.emplace_back(argv[i]);
   // --load-from 统一在预解析处理: QApplication 构造会消费/改写 argv, 文件参数必须
@@ -2163,38 +2211,16 @@ int main(int argc, char** argv) {
     g_fromStdin = !strcmp(g_loadFrom, "-");
     QTimer::singleShot(0, qApp, [&]() {
       if (g_fromStdin) {
-        // 管道场景: 发送方可能尚未启动 (读端立即 EOF)。O_NONBLOCK + 轮询 (最多 5s):
+        // 管道场景: 发送方可能尚未启动 (读端立即 EOF)。轮询等待 (最多 5s):
         // 读到数据 → 收入内存缓冲 → 经临时文件走统一读档路径; EOF 且无数据 → 失败。
-        int fd = fileno(stdin);
-        int fl = fcntl(fd, F_GETFL, 0);
-        fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-        // 不再在内存里无限累积 stdin: 分块直写临时文件, 并限制总字节数 (<= 当前引擎容量对应 main stride20 存档)
         FILE* tf = tmpfile();
         if (!tf) {
-          fcntl(fd, F_SETFL, fl);
           fprintf(stderr, "LOAD stdin FAILED (tmpfile)\n"); fflush(stderr);
           g_loadFailed = true;
         } else {
           const long long maxBytes = 148LL + (long long)sim::max_bodies() * 20LL + 64LL;
-          long long total = 0;
-          bool eof = false, tooBig = false, ioErr = false;
-          for (int waitMs = 0; waitMs < 5000 && !eof && !tooBig && !ioErr; waitMs += 20) {
-            fd_set rf; FD_ZERO(&rf); FD_SET(fd, &rf);
-            struct timeval tv {0, 20000};
-            if (select(fd + 1, &rf, nullptr, nullptr, &tv) <= 0) continue;
-            char tmp[65536];
-            ssize_t got = read(fd, tmp, sizeof(tmp));
-            if (got > 0) {
-              if (total + (long long)got > maxBytes) { tooBig = true; break; }
-              if (fwrite(tmp, 1, (size_t)got, tf) != (size_t)got) { ioErr = true; break; }
-              total += got;
-            } else if (got == 0) {
-              eof = true;
-            } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-              ioErr = true;
-            }
-          }
-          fcntl(fd, F_SETFL, fl);
+          bool tooBig = false, ioErr = false;
+          const long long total = ps::readStdinToTmp(tf, maxBytes, 5000, &tooBig, &ioErr);
           if (tooBig) {
             fprintf(stderr, "LOAD stdin FAILED (input exceeds %lld bytes limit)\n", maxBytes); fflush(stderr);
             g_loadFailed = true;
@@ -2214,9 +2240,10 @@ int main(int argc, char** argv) {
           }
         }
       } else {
-        FILE* fp = fopen(g_loadFrom, "rb");
-        if (!fp) { fprintf(stderr, "LOAD %s FAILED (cannot open)\n", g_loadFrom); fflush(stderr); g_loadFailed = true; return; }
-        do_load(fp, g_loadFrom);
+        const QString loadPath = ps::pathFromArgv(g_loadFrom);
+        FILE* fp = ps::fopenPath(loadPath, "rb");
+        if (!fp) { fprintf(stderr, "LOAD %s FAILED (cannot open)\n", loadPath.toUtf8().constData()); fflush(stderr); g_loadFailed = true; return; }
+        do_load(fp, loadPath.toUtf8().constData());
         fclose(fp);
       }
       if (sim::count() == 0) { fprintf(stderr, "LOAD 后无天体, 退出\n"); fflush(stderr); g_loadFailed = true; qApp->quit(); }
@@ -2309,7 +2336,7 @@ int main(int argc, char** argv) {
     QString fn = QFileDialog::getOpenFileName(panel, ps::tr(QString::fromUtf8("导入存档")), QString(),
                                               ps::tr(QString::fromUtf8("NBody 存档 (*.save);;所有文件 (*)")));
     if (fn.isEmpty()) return;
-    FILE* fp = fopen(fn.toUtf8().constData(), "rb");
+    FILE* fp = ps::fopenPath(fn, "rb");
     if (!fp) {
       fprintf(stderr, "LOAD %s FAILED (cannot open)\n", fn.toUtf8().constData()); fflush(stderr);
       if (g_stats) g_stats->setText(ps::tr(QString::fromUtf8("导入失败: 无法打开文件")));
@@ -2622,7 +2649,7 @@ int main(int argc, char** argv) {
       if (g_stats) g_stats->setText(ps::tr(QString::fromUtf8("打开失败: 路径不在存档目录")));
       return;
     }
-    FILE* fp = fopen(e.path.toUtf8().constData(), "rb");
+    FILE* fp = ps::fopenPath(e.path, "rb");
     if (!fp) {
       if (g_stats) g_stats->setText(ps::tr(QString::fromUtf8("打开失败: 文件不存在 (%1)")).arg(e.name));
       return;
@@ -2738,7 +2765,7 @@ int main(int argc, char** argv) {
     }
     if (g_png) QTimer::singleShot(1500, [view]() {
       QImage img = view->grabFramebuffer();
-      bool ok = img.save(QString::fromUtf8(g_png));
+      bool ok = img.save(ps::pathFromArgv(g_png));
       printf("SHOT %s %s %dx%d\n", g_png, ok ? "ok" : "FAILED", img.width(), img.height());
       fflush(stdout);
       qApp->quit();

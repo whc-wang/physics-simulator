@@ -15,9 +15,10 @@
 |---|---|---|---|
 | **N体万有引力系统模拟** | `programs/nbody-gravity/`；`programs/nbody-gravity/qt/nbody-gravity` | NBody `main` 分支 | Qt5 + OpenGL + CUDA 的 N 体引力沙盘；含 Web 版（WebGL2 + Rust/WASM）。预设：双星、八字三体、星团、星云、宇宙。 |
 | **微观粒子模拟** | `programs/micro-particles/`；`programs/micro-particles/qt/micro-particles` | NBody `test` 分支 | Qt5 + OpenGL + CUDA；在 N 体模式外增加 3D 微观粒子物理模式（电荷、洛伦兹、强/弱作用、SU(2) 格点等）。Web 版沿用 NBody 的 Web 实现，仅含 N 体引力。 |
-| **主入口 launcher** | 根目录 `physics-simulator` | 本仓库新增 | 统一启动两个子程序，管理语言与 UI 插件，显示构建状态与当前语言/主题。 |
+| **流体力学（粒子模拟）** | `programs/fluid-particles/`；`programs/fluid-particles/qt/fluid-particles-cpu` | 本仓库新增 | 2D PBF 粒子流体（溃坝 / 液滴 / 对撞水柱 / 波浪池预设），CUDA GPU + CPU AVX2+OpenMP 双引擎，Qt5 QPainter 连续液面渲染（不依赖 OpenGL），可调壁面弹性反弹，实时搅动与加料。 |
+| **主入口 launcher** | 根目录 `physics-simulator` | 本仓库新增 | 统一启动三个子程序，管理语言与 UI 插件，显示构建状态与当前语言/主题。 |
 
-两个子程序各自保留完整的原 README（功能、构建、存档格式、测试与性能记录等），见下文子章节。
+两个原 NBody 子程序各自保留完整的原 README（功能、构建、存档格式、测试与性能记录等），见下文子章节；流体力学子程序见 [programs/fluid-particles/README.md](programs/fluid-particles/README.md)。
 
 ## 快速开始
 
@@ -25,21 +26,24 @@
 （`nvcc`）与 NVIDIA GPU，建议 Ampere 及以上。构建脚本会自动探测 `nvcc` 与 GPU 架构。
 
 ```bash
-# 在仓库根目录: 构建主入口 + 两个 Qt 子程序
+# 在仓库根目录: 构建主入口 + 三个 Qt 子程序
 bash build.sh
 ./physics-simulator                 # 启动主入口
 ./physics-simulator --open nbody-gravity
 ./physics-simulator --open micro-particles
+./physics-simulator --open fluid-particles
 
 # 直接运行子程序（不经过主入口）
 ./programs/nbody-gravity/qt/nbody-gravity
 ./programs/micro-particles/qt/micro-particles --preset 5   # 微观粒子模式
 ./programs/nbody-gravity/qt/nbody-gravity-cpu             # CPU 引擎 (AVX2+OpenMP)
 ./programs/micro-particles/qt/micro-particles-cpu --threads auto
+./programs/fluid-particles/qt/fluid-particles-cpu --preset 0   # 2D PBF 粒子流体 (CPU)
 ```
 
-- 构建脚本会输出五个可执行文件：根目录的 `physics-simulator`、两个 GPU 引擎（`nbody-gravity` / `micro-particles`）
-  与两个 CPU 引擎（`nbody-gravity-cpu` / `micro-particles-cpu`，AVX2+FMA+OpenMP，不依赖 CUDA）。
+- 构建脚本会输出七个可执行文件：根目录的 `physics-simulator`、三个 GPU 引擎（`nbody-gravity` / `micro-particles` /
+  `fluid-particles`，CUDA）与三个 CPU 引擎（`nbody-gravity-cpu` / `micro-particles-cpu` / `fluid-particles-cpu`，
+  AVX2+FMA+OpenMP，不依赖 CUDA）。
 - 可用 `NVCC=/path/to/nvcc ARCH=sm_89 bash build.sh` 覆盖自动探测。
 - 只构建主入口：`cd launcher && bash build.sh`；只构建某个子程序：在该子程序的 `qt/` 目录执行 `bash build.sh`。
 - 默认语言为「自动（跟随系统）」：简体/繁体中文与英文可自动识别，其它语言回退英文；见下文「语言」。
@@ -56,11 +60,75 @@ cd programs/nbody-gravity/qt
 g++ -O2 -mavx2 -mfma -fopenmp -std=c++17 -x c++ -I. test_merge.cu sim_cpu.cpp -o /tmp/test_merge_cpu && /tmp/test_merge_cpu
 ```
 
+## Windows 构建 (MSVC)
+
+Windows 使用 MSVC 工具链 + CMake 构建（`build.bat` 一键完成），产物布局与 Linux `build.sh` 一致。
+
+依赖：
+
+- Visual Studio 2019/2022/2026（安装「使用 C++ 的桌面开发」工作负载，含 x64 MSVC 工具集）；
+- Qt 5.12+ 的 MSVC 64 位版本（例如 `C:\Qt\5.15.2\msvc2019_64`；`build.bat` 会自动探测，也可用 `QTDIR` 指定）；
+- CUDA Toolkit（可选，仅 GPU 引擎需要；未安装或 `NO_GPU=1` 时自动跳过 GPU 引擎，只构建 CPU 引擎）；
+- CMake 3.21+（Visual Studio 自带或独立安装均可）；
+- zlib：优先 `find_package(ZLIB)`；未找到时由 CMake FetchContent 自动下载 zlib 1.3.1 源码构建
+  （需要网络；离线环境可自行安装 zlib 并设置 `ZLIB_ROOT`，或 `-DPS_FETCH_ZLIB=OFF` 禁止自动下载）。
+
+```bat
+:: 在仓库根目录
+build.bat                 :: 配置并构建 Release（主入口 + 3 个 GPU 引擎 + 3 个 CPU 引擎），并自动部署 Qt 运行时
+build.bat --clean         :: 先删除 build/ 再重新构建
+build.bat --no-deploy     :: 只构建，不调用 windeployqt（此时需把 %QTDIR%\bin 加入 PATH 才能运行）
+
+:: 环境变量覆盖示例
+set QTDIR=C:\Qt\5.15.2\msvc2019_64
+set CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5
+set ARCH=86
+build.bat
+
+:: 也可以直接用 CMake（在「x64 Native Tools Command Prompt for VS」中执行）
+cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/5.15.2/msvc2019_64 -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build --config Release --parallel
+```
+
+- `build.bat` 支持的环境变量：`QTDIR`（Qt5 MSVC 路径）、`CUDA_PATH`（CUDA Toolkit）、`ARCH`（GPU 架构，默认用
+  `nvidia-smi` 探测计算能力，失败回退 `86`）、`BUILD_TYPE`（默认 `Release`）、`NO_GPU=1` / `NO_CPU=1`（跳过对应引擎）、
+  `NO_DEPLOY=1`（等同 `--no-deploy`）、`EXTRA_CMAKE_ARGS`（追加传给 CMake 的参数）。
+- 构建产物（Windows 下带 `.exe`，目录与 Linux 一致）：
+  - `physics-simulator.exe`（主入口）
+  - `programs\nbody-gravity\qt\nbody-gravity.exe`、`nbody-gravity-cpu.exe`
+  - `programs\micro-particles\qt\micro-particles.exe`、`micro-particles-cpu.exe`
+  - `programs\fluid-particles\qt\fluid-particles.exe`、`fluid-particles-cpu.exe`
+- 可执行文件为 Windows GUI 子系统：**默认不弹出终端窗口**（双击或从主入口启动均无黑框）。需要查看日志或命令行输出时加
+  `--debug`：从终端启动会直接附加到当前终端，从资源管理器/快捷方式启动会新建一个调试终端窗口；主入口带 `--debug`
+  启动时会把 `--debug` 传给由它启动的子程序。`--debug` 在非 Windows 平台无效果。
+- `--help`、`--save`、`--stdout`、`--load-from -`、`--bench`、`--autotune` 等命令行用法与 Linux 一致：不加 `--debug`
+  时重定向到文件/管道仍正常工作（例如 `nbody-gravity-cpu.exe --autotune > out.txt`、`--stdout` 存档管道），
+  想在终端里直接看输出时加 `--debug`（例如 `physics-simulator.exe --debug --list`、`nbody-gravity.exe --debug --help`）。
+- 运行时需要 Qt5 的 DLL（`Qt5Core.dll`、`Qt5Gui.dll`、`Qt5Widgets.dll` 及 `platforms\qwindows.dll` 等）：
+  `build.bat` 默认会在构建后调用 `windeployqt`，把 Qt 运行时（含 `platforms\`、`styles\`、`vc_redist.x64.exe` 等）
+  复制到主入口与各子程序 exe 旁，因此可直接双击或独立运行/分发；如不需要部署可加 `--no-deploy`（此时需把
+  `%QTDIR%\bin` 加入 `PATH`）。若直接运行 exe 提示「找不到 Qt5Core.dll」等，执行一次 `build.bat`（或
+  `build.bat --deploy`）即可补齐。GPU 引擎静态链接 CUDA 运行时，不依赖 `cudart64_*.dll`。
+- Windows 适配点（均以 `#ifdef _WIN32` 隔离，Linux 行为不变）：
+  - 进程号改用 `_getpid()`；子程序间切换用 `_execv()`（同样是以新映像覆盖当前进程的语义）；
+  - `--load-from -` 的 stdin 读取改用 `PeekNamedPipe` 轮询（语义同 POSIX 的 `O_NONBLOCK + select`，超时仍为 5 秒）；
+  - `--stdout` 输出存档前把 stdout 设为二进制模式，避免 Windows 文本模式的 CRLF 转换破坏二进制存档；
+  - CPU 引擎用 `GlobalMemoryStatusEx` 估算可用物理内存（对应 Linux 的 `sysconf(_SC_AVPHYS_PAGES)`），
+    `max_speed()` 的最大值归约改为 OpenMP 2.0 兼容写法以适配 MSVC `/openmp`；
+  - 主入口定位子程序时自动追加 `.exe` 后缀，信任目录校验使用 Windows 路径语义（大小写不敏感、无 POSIX 权限位）；
+  - 存档、读档、截图等文件路径使用 Unicode 安全 API（`_wfopen` / `MoveFileExW` / `_wremove`），支持中文等非 ASCII 路径；
+    覆盖已有存档用 `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`（MSVC 的 `rename` 在目标已存在时会失败）；
+  - 存档路径等界面路径使用 Qt 跨平台接口，配置文件与插件目录由 `QStandardPaths` 映射到 `%APPDATA%` / `%LOCALAPPDATA%`。
+- 回归测试脚本（`run_merge_tests.sh` 等）仍为 Linux bash/g++ 脚本；Windows 下可用 `build.bat` 构建后通过
+  `--autotune`、`--save/--load-from`、`--png` 等命令行做冒烟验证。
+
 ## 目录结构
 
 ```text
 physics-simulator/
-├── build.sh                  # 构建全部桌面程序
+├── build.sh                  # 构建全部桌面程序 (Linux)
+├── build.bat                 # 构建全部桌面程序 (Windows + MSVC)
+├── CMakeLists.txt            # 跨平台 CMake 构建脚本 (Windows/MSVC 主用, Linux 亦可用)
 ├── physics-simulator         # 主入口可执行文件 (构建产物)
 ├── launcher/                 # 主入口源码 (Qt5 Widgets)
 ├── common/
@@ -68,7 +136,8 @@ physics-simulator/
 │   └── ps_common.cpp
 ├── programs/
 │   ├── nbody-gravity/        # 来自 NBody main 分支 (Qt + Web)
-│   └── micro-particles/      # 来自 NBody test 分支 (Qt + Web)
+│   ├── micro-particles/      # 来自 NBody test 分支 (Qt + Web)
+│   └── fluid-particles/      # 2D PBF 粒子流体 (Qt 桌面 CPU 引擎)
 ├── plugins/
 │   ├── README.md             # 插件规范 (meta.json 完整格式、示例、校验规则)
 │   ├── package.sh
@@ -80,7 +149,7 @@ physics-simulator/
 
 ## 主入口
 
-`launcher/` 是 Qt5 Widgets 程序，不需要 CUDA。它列出两个子程序卡片：
+`launcher/` 是 Qt5 Widgets 程序，不需要 CUDA。它列出三个子程序卡片：
 
 - 显示「已构建 / 未构建」状态；启动时用 `QProcess::startDetached` 打开子程序，主入口保持打开；
 - 每张程序卡片可选**计算引擎**（`NVIDIA GPU` / `CPU (AVX2)`）、**并行线程数**（1..逻辑核心数）与**自动测试**按钮；
@@ -114,8 +183,11 @@ physics-simulator/
 - 主入口卡片显示程序图标、技术标签与构建状态；子程序左侧控制面板有独立滚动区、分组标题、主按钮与数值标签；
 - 基础主题采用语义化配色令牌（`text`、`accent`、`cardFrom` 等，完整列表见 [plugins/README.md](plugins/README.md)）；
   UI 插件可在 `meta.json` 的 `ui.colors` / `ui.gradients` 中覆盖任意颜色与渐变起止色，也可追加 QSS、logo 与图片；
-- 字体默认使用系统默认字体；UI 插件可用 `ui.font` 指定主题字体；也可在主入口「插件管理 → 字体」中切换为任意已安装字体
-  （主入口立即生效，子程序下次启动生效）；
+- 字体在「跟随主题」（`auto`）下自动挑选已安装的现代无衬线界面字体：Windows 简体中文用 `Microsoft YaHei UI`、
+  繁体中文用 `Microsoft JhengHei UI`、英文用 `Segoe UI`；macOS 用 `PingFang SC`；Linux 用 `Noto Sans CJK SC` /
+  `Source Han Sans SC` / `WenQuanYi Micro Hei` 等；都没有时回退系统默认字体。UI 插件可用 `ui.font` 指定主题字体
+  （未安装时自动回退默认界面字体）；也可在主入口「插件管理 → 字体」中切换为「系统默认」或任意已安装字体
+  （主入口立即生效，子程序下次启动生效）；Windows 下同时启用高 DPI 缩放与高分图标，避免高分屏字体发虚；
 - Web 版本沿用各自原 Web 样式，不使用 Qt 主题与插件（见各子章节）。
 
 ## 语言
@@ -139,7 +211,7 @@ physics-simulator/
 可以在主入口的「插件管理」里选择「自动」或固定某个语言（简体 / 繁体 / English 或后续安装的语言插件）。
 主入口切换后立即生效；两个子程序在**下次启动**时使用当前设置。当前语言和是否自动显示在主入口底部。
 
-配置文件（Linux）：`~/.config/physics-simulator/config.ini`
+配置文件（Linux）：`~/.config/physics-simulator/config.ini`（Windows：`%APPDATA%\physics-simulator\config.ini`）
 
 ```ini
 [plugins]

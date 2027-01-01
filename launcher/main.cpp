@@ -40,6 +40,7 @@
 #include <QPainterPath>
 #include <QVariantAnimation>
 #include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <functional>
 #include <utility>
@@ -66,6 +67,11 @@ QVector<ProgramDef> programDefs() {
           QString::fromUtf8("微观粒子物理：电荷 / 洛伦兹 / 强 / 弱相互作用，SU(2) 格点，3D 粒子模拟。"),
           QStringLiteral("MICRO-PARTICLES"),
           { QStringLiteral("CUDA"), QStringLiteral("SU(2)"), QStringLiteral("3D") } },
+        { QStringLiteral("fluid-particles"),
+          QString::fromUtf8("流体力学（粒子模拟）"),
+          QString::fromUtf8("粒子流体力学：PBF 位置动力学模拟不可压缩流体，支持溃坝 / 液滴 / 对撞水柱 / 波浪池预设，实时搅动与加料。"),
+          QStringLiteral("FLUID DYNAMICS"),
+          { QStringLiteral("CUDA"), QStringLiteral("PBF"), QStringLiteral("OpenMP") } },
     };
 }
 
@@ -87,6 +93,7 @@ QString normalizeProgramId(QString id) {
     id = id.trimmed().toLower();
     if (id == "gravity" || id == "nbody" || id == "nbodyqt") return QStringLiteral("nbody-gravity");
     if (id == "micro" || id == "particles" || id == "nbodyqt-test") return QStringLiteral("micro-particles");
+    if (id == "fluid" || id == "sph" || id == "pbf" || id == "fluid-dynamics") return QStringLiteral("fluid-particles");
     return id;
 }
 
@@ -120,6 +127,9 @@ void saveLaunchSettings(const QString& id, const LaunchSettings& s) {
     st.sync();
 }
 
+// --debug: Windows 下附加/新建控制台窗口, 并把 --debug 传给启动的子程序
+bool g_debugConsole = false;
+
 QString programBinaryForEngine(const QString& id, const QString& engine) {
     return ps::findProgramBinaryVariant(id, engine == QLatin1String("cpu") ? QStringLiteral("cpu") : QString());
 }
@@ -150,6 +160,7 @@ ProgramStart resolveProgramStart(const QString& id) {
     }
     out.exe = exe;
     out.args = launchArgumentsForEngine(engine, s.threads);
+    if (g_debugConsole) out.args << QStringLiteral("--debug");
     return out;
 }
 
@@ -211,6 +222,33 @@ QPixmap makeProgramIcon(const QString& id) {
         p.drawEllipse(QPointF(c.x() + 16.0, c.y() - 8.0), 2.6, 2.6);
         p.setBrush(QColor(255, 170, 110));
         p.drawEllipse(QPointF(c.x() - 12.0, c.y() + 11.0), 2.0, 2.0);
+    } else if (id == QLatin1String("fluid-particles")) {
+        // 水滴 + 波纹
+        QLinearGradient water(c.x(), c.y() - 20.0, c.x(), c.y() + 18.0);
+        water.setColorAt(0.0, QColor(150, 225, 255, 240));
+        water.setColorAt(0.6, QColor(55, 135, 255, 240));
+        water.setColorAt(1.0, QColor(28, 75, 190, 220));
+        p.setPen(QPen(QColor(180, 230, 255, 180), 1.2));
+        p.setBrush(water);
+        QPainterPath drop;
+        drop.moveTo(c.x(), c.y() - 20.0);
+        drop.cubicTo(c.x() + 11.0, c.y() - 6.0, c.x() + 15.0, c.y() + 4.0, c.x() + 13.0, c.y() + 10.0);
+        drop.cubicTo(c.x() + 10.0, c.y() + 19.0, c.x() - 10.0, c.y() + 19.0, c.x() - 13.0, c.y() + 10.0);
+        drop.cubicTo(c.x() - 15.0, c.y() + 4.0, c.x() - 11.0, c.y() - 6.0, c.x(), c.y() - 20.0);
+        drop.closeSubpath();
+        p.drawPath(drop);
+        p.setBrush(Qt::NoBrush);
+        for (int k = 0; k < 2; ++k) {
+            QPen wave(QColor(130, 200, 255, 140 - k * 45));
+            wave.setWidthF(1.3);
+            p.setPen(wave);
+            QPainterPath wp;
+            const double y0 = c.y() + 14.0 + k * 5.0;
+            wp.moveTo(c.x() - 19.0, y0);
+            wp.quadTo(c.x() - 9.5, y0 - 4.0, c.x(), y0);
+            wp.quadTo(c.x() + 9.5, y0 + 4.0, c.x() + 19.0, y0);
+            p.drawPath(wp);
+        }
     } else {
         struct Dot { qreal x, y, r; int cr, cg, cb; };
         const Dot dots[] = {
@@ -645,8 +683,8 @@ public:
     explicit LauncherWindow(QWidget* parent = nullptr) : QWidget(parent) {
         setObjectName(QStringLiteral("launcherRoot"));
         setAttribute(Qt::WA_StyledBackground, true);
-        setMinimumSize(900, 620);
-        resize(1000, 660);
+        setMinimumSize(1140, 640);
+        resize(1220, 680);
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(32, 26, 32, 22);
         root->setSpacing(16);
@@ -1096,6 +1134,19 @@ void printList() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Windows: 默认无终端窗口; 带 --debug 时附加/新建控制台并立即显示日志
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--debug")) {
+            g_debugConsole = true;
+            ps::setupDebugConsole();
+            break;
+        }
+    }
+#if QT_VERSION >= QT_VERSION_CHECK(5, 6, 0) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    // 高 DPI 屏幕启用缩放与高分图标: 避免系统位图拉伸导致字体/界面发虚
+    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+#endif
     QApplication app(argc, argv);
     ps::initialize(&app);
 
@@ -1105,15 +1156,18 @@ int main(int argc, char** argv) {
     QCommandLineOption listOpt(QStringList() << QStringLiteral("l") << QStringLiteral("list"),
         QString::fromUtf8("列出子程序与插件后退出"));
     QCommandLineOption openOpt(QStringLiteral("open"),
-        QString::fromUtf8("启动指定子程序后退出 (nbody-gravity | micro-particles)"), QStringLiteral("id"));
+        QString::fromUtf8("启动指定子程序后退出 (nbody-gravity | micro-particles | fluid-particles)"), QStringLiteral("id"));
     QCommandLineOption pluginDirOpt(QStringLiteral("plugin-dir"),
         QString::fromUtf8("打印用户插件目录后退出"));
     QCommandLineOption manageOpt(QStringList() << QStringLiteral("p") << QStringLiteral("plugins"),
         QString::fromUtf8("打开插件管理窗口"));
+    QCommandLineOption debugOpt(QStringLiteral("debug"),
+        QString::fromUtf8("显示调试终端窗口，并让启动的子程序也显示终端 (Windows 默认无终端窗口)"));
     parser.addOption(listOpt);
     parser.addOption(openOpt);
     parser.addOption(pluginDirOpt);
     parser.addOption(manageOpt);
+    parser.addOption(debugOpt);
     parser.process(app);
 
     if (parser.isSet(pluginDirOpt)) {

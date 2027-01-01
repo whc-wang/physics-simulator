@@ -16,7 +16,19 @@
 
 #include <immintrin.h>
 #include <omp.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
+
+// MSVC 使用 __restrict; 与 GCC/nvcc 的 __restrict__ 写法统一
+#if defined(_MSC_VER) && !defined(__CUDACC__)
+#define __restrict__ __restrict
+#endif
 
 namespace {
 
@@ -439,10 +451,17 @@ void set_cpu_auto_threads(bool on) { g_autoThreads = on; g_autoTuned = false; }
 bool cpu_auto_threads() { return g_autoThreads; }
 
 long long engine_max_bodies() {
+  long long cap = 500000;
+#ifdef _WIN32
+  // 按可用物理内存估算 (对应 Linux 的 sysconf(_SC_AVPHYS_PAGES) * _SC_PAGESIZE)
+  MEMORYSTATUSEX ms{};
+  ms.dwLength = sizeof(ms);
+  if (GlobalMemoryStatusEx(&ms)) cap = (long long)(ms.ullAvailPhys / 160ULL);
+#else
   const long long pages = sysconf(_SC_AVPHYS_PAGES);
   const long long psz = sysconf(_SC_PAGESIZE);
-  long long cap = 500000;
   if (pages > 0 && psz > 0) cap = (pages * psz) / 160;
+#endif
   if (cap < 65536) cap = 65536;
   if (cap > 1000000) cap = 1000000;
   return cap;
@@ -539,9 +558,18 @@ Stats stats() {
 }
 
 float max_speed() {
+  const int n = g_n;
+  if (n <= 0) return 0.f;
   float m2 = 0.f;
-  #pragma omp parallel for reduction(max:m2) schedule(static)
-  for (int i = 0; i < g_n; ++i) m2 = std::max(m2, VX[i] * VX[i] + VY[i] * VY[i]);
+  // 手写 max 归约 (MSVC /openmp 只支持 OpenMP 2.0, 不认 reduction(max:))
+  #pragma omp parallel
+  {
+    float local = 0.f;
+    #pragma omp for schedule(static) nowait
+    for (int i = 0; i < n; ++i) local = std::max(local, VX[i] * VX[i] + VY[i] * VY[i]);
+    #pragma omp critical
+    { if (local > m2) m2 = local; }
+  }
   return std::sqrt(m2);
 }
 
