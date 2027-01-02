@@ -18,6 +18,9 @@ endif()
 option(PS_BUILD_GPU "构建 CUDA GPU 引擎 (需要 CUDA Toolkit)" ON)
 option(PS_BUILD_CPU "构建 CPU 引擎 (AVX2 + OpenMP)" ON)
 option(PS_FETCH_ZLIB "未找到 zlib 时自动下载源码构建 (需要网络)" ON)
+option(PS_ENABLE_ASAN "开启 AddressSanitizer (MSVC /fsanitize=address, GCC/Clang -fsanitize=address)" OFF)
+option(PS_ENABLE_UBSAN "开启 UndefinedBehaviorSanitizer (仅 GCC/Clang)" OFF)
+option(PS_USE_RUST_LATEX "使用安全 Rust (cxx FFI) 实现数学工具箱 LaTeX 预处理" ON)
 
 # ---------------- 依赖: Qt5 Widgets ----------------
 find_package(Qt5 5.12 COMPONENTS Widgets REQUIRED)
@@ -94,18 +97,34 @@ function(ps_common_target_options tgt)
             $<$<COMPILE_LANGUAGE:CXX>:/W3>
             $<$<COMPILE_LANGUAGE:CXX>:/MP>
             $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>
-            $<$<COMPILE_LANGUAGE:CXX>:/bigobj>)
+            $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
+            $<$<COMPILE_LANGUAGE:CXX>:/GS>
+            $<$<COMPILE_LANGUAGE:CXX>:/sdl>
+            $<$<COMPILE_LANGUAGE:CXX>:$<$<CONFIG:Debug>:/RTC1>>)
         # nvcc 调用的主机编译器同样需要 UTF-8 源码解释 (/utf-8);
         # CUDA 13+ 的 CCCL 头文件要求 MSVC 标准预处理器 (/Zc:preprocessor)
         target_compile_options(${tgt} PRIVATE
             $<$<COMPILE_LANGUAGE:CUDA>:-O3>
             $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>
             $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
-            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/bigobj>)
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/bigobj>
+            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/GS>)
+        if(PS_ENABLE_ASAN)
+            target_compile_options(${tgt} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fsanitize=address /Zi>)
+            target_link_options(${tgt} PRIVATE /DEBUG)
+        endif()
     else()
         target_compile_options(${tgt} PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat=2 -Wformat-security>
             $<$<COMPILE_LANGUAGE:CUDA>:-O3>)
+        if(PS_ENABLE_ASAN)
+            target_compile_options(${tgt} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address -fno-omit-frame-pointer>)
+            target_link_options(${tgt} PRIVATE -fsanitize=address)
+        endif()
+        if(PS_ENABLE_UBSAN)
+            target_compile_options(${tgt} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fsanitize=undefined -fno-sanitize-recover=all>)
+            target_link_options(${tgt} PRIVATE -fsanitize=undefined)
+        endif()
     endif()
 endfunction()
 
@@ -166,6 +185,7 @@ if(PS_BUILD_CPU)
         else()
             target_compile_options(${tgt} PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:-O3 -mavx2 -mfma -fopenmp -funroll-loops>)
+            target_link_options(${tgt} PRIVATE -fopenmp)
         endif()
         target_link_libraries(${tgt} PRIVATE ${PS_QT_LIBS} ${PS_ZLIB_TARGET})
         ps_windows_gui(${tgt})
@@ -187,6 +207,7 @@ if(PS_HAVE_CUDA)
             target_compile_options(${prog} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/openmp>)
         else()
             target_compile_options(${prog} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fopenmp>)
+            target_link_options(${prog} PRIVATE -fopenmp)
         endif()
         target_link_libraries(${prog} PRIVATE ${PS_QT_LIBS} ${PS_ZLIB_TARGET})
         ps_windows_gui(${prog})
@@ -194,9 +215,106 @@ if(PS_HAVE_CUDA)
     endforeach()
 endif()
 
+# ---------------- 数学工具箱 (math-toolbox) ----------------
+# 依赖: Qt5 Widgets + 可选 SLEEF (tools/mathlibs/sleef-build) + 可选 CUDA
+set(PS_SLEEF_ROOT "${CMAKE_SOURCE_DIR}/tools/mathlibs/sleef-build" CACHE PATH "SLEEF 构建目录 (含 include/sleef.h, lib/sleef.lib, bin/sleef.dll)")
+set(PS_HAVE_SLEEF FALSE)
+if(EXISTS "${PS_SLEEF_ROOT}/include/sleef.h" AND EXISTS "${PS_SLEEF_ROOT}/lib/sleef.lib")
+    set(PS_HAVE_SLEEF TRUE)
+endif()
+message(STATUS "SLEEF:      ${PS_HAVE_SLEEF} (${PS_SLEEF_ROOT})")
+
+set(MT_DIR "${CMAKE_SOURCE_DIR}/programs/math-toolbox/qt")
+set(MT_SOURCES
+    "${MT_DIR}/latex.cpp"
+    "${MT_DIR}/compile.cpp"
+    "${MT_DIR}/ast_util.cpp"
+    "${MT_DIR}/matrix.cpp"
+    "${MT_DIR}/value.cpp"
+    "${MT_DIR}/engine_cpu.cpp"
+    "${MT_DIR}/plot.cpp"
+    "${MT_DIR}/mathrender.cpp"
+    "${MT_DIR}/main.cpp")
+
+function(ps_add_math_toolbox tgt)
+    if(PS_HAVE_CUDA)
+        add_executable(${tgt} ${MT_SOURCES} "${MT_DIR}/engine_gpu.cu")
+        ps_use_cuda(${tgt})
+    else()
+        add_executable(${tgt} ${MT_SOURCES} "${MT_DIR}/engine_stub.cpp")
+    endif()
+    ps_common_target_options(${tgt})
+    target_include_directories(${tgt} PRIVATE "${MT_DIR}")
+    target_link_libraries(${tgt} PRIVATE ${PS_QT_LIBS})
+    if(MSVC)
+        target_compile_options(${tgt} PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:/O2>
+            $<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>
+            $<$<COMPILE_LANGUAGE:CXX>:/openmp>)
+    else()
+        target_compile_options(${tgt} PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:-O3 -mavx2 -mfma -fopenmp>)
+        target_link_options(${tgt} PRIVATE -fopenmp)
+    endif()
+    if(PS_HAVE_SLEEF)
+        target_include_directories(${tgt} PRIVATE "${PS_SLEEF_ROOT}/include")
+        target_compile_definitions(${tgt} PRIVATE PS_HAVE_SLEEF)
+        target_link_libraries(${tgt} PRIVATE "${PS_SLEEF_ROOT}/lib/sleef.lib")
+        if(WIN32 AND EXISTS "${PS_SLEEF_ROOT}/bin/sleef.dll")
+            add_custom_command(TARGET ${tgt} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${PS_SLEEF_ROOT}/bin/sleef.dll" "$<TARGET_FILE_DIR:${tgt}>/sleef.dll")
+        endif()
+    endif()
+    # 安全 Rust LaTeX 预处理 (cxx FFI); 无 cargo 或启用 MSVC ASan 时回退到内置 C++ 实现
+    if(PS_USE_RUST_LATEX AND PS_ENABLE_ASAN)
+        message(STATUS "Rust LaTeX 预处理: ASan 构建使用 C++ 回退 (避免 MSVC 注解不匹配)")
+    endif()
+    if(PS_USE_RUST_LATEX AND NOT PS_ENABLE_ASAN)
+        find_program(PS_CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo/bin")
+        if(PS_CARGO_EXECUTABLE)
+            set(MT_RUST_DIR "${CMAKE_SOURCE_DIR}/programs/math-toolbox/rust")
+            set(MT_RUST_TARGET "${CMAKE_BINARY_DIR}/mt-rust-target")
+            if(MSVC)
+                set(MT_RUST_LIB "${MT_RUST_TARGET}/release/mt_latex_safe.lib")
+            else()
+                set(MT_RUST_LIB "${MT_RUST_TARGET}/release/libmt_latex_safe.a")
+            endif()
+            if(NOT TARGET mt_rust_latex)
+                add_custom_target(mt_rust_latex ALL
+                    COMMAND ${CMAKE_COMMAND} -E env
+                        "CARGO_TARGET_DIR=${MT_RUST_TARGET}" "RUSTFLAGS=-D warnings"
+                        ${PS_CARGO_EXECUTABLE} build --release --manifest-path "${MT_RUST_DIR}/Cargo.toml"
+                    COMMENT "构建安全 Rust LaTeX 预处理库 (cxx FFI)")
+            endif()
+            add_dependencies(${tgt} mt_rust_latex)
+            target_compile_definitions(${tgt} PRIVATE PS_HAVE_RUST_LATEX)
+            target_include_directories(${tgt} PRIVATE "${MT_RUST_DIR}/include")
+            target_link_libraries(${tgt} PRIVATE "${MT_RUST_LIB}")
+            if(MSVC)
+                # Rust std 在 Windows 上默认引用的系统库 (Qt 工程默认不链接)
+                target_link_libraries(${tgt} PRIVATE ws2_32 userenv ntdll synchronization)
+            endif()
+            message(STATUS "Rust LaTeX 预处理: ${PS_CARGO_EXECUTABLE} (cxx FFI)")
+        else()
+            message(STATUS "Rust LaTeX 预处理: 未找到 cargo, 使用 C++ 回退实现")
+        endif()
+    endif()
+    ps_windows_gui(${tgt})
+    ps_output_dir(${tgt} "${MT_DIR}")
+endfunction()
+
+if(PS_BUILD_CPU OR PS_HAVE_CUDA)
+    ps_add_math_toolbox(math-toolbox-cpu)
+endif()
+if(PS_HAVE_CUDA)
+    ps_add_math_toolbox(math-toolbox)
+endif()
+
 # ---------------- 汇总信息 ----------------
 message(STATUS "physics-simulator 构建配置:")
 message(STATUS "  Qt5:        ${Qt5_DIR}")
 message(STATUS "  zlib:       ${PS_ZLIB_TARGET}")
 message(STATUS "  GPU 引擎:   ${PS_HAVE_CUDA}")
+message(STATUS "  SLEEF:      ${PS_HAVE_SLEEF}")
 message(STATUS "  CPU 引擎:   ${PS_BUILD_CPU}")

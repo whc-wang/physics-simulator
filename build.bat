@@ -153,6 +153,8 @@ if "%DEPLOY%"=="1" (
       "%ROOT%\programs\micro-particles\qt\micro-particles-cpu.exe"
       "%ROOT%\programs\fluid-particles\qt\fluid-particles.exe"
       "%ROOT%\programs\fluid-particles\qt\fluid-particles-cpu.exe"
+      "%ROOT%\programs\math-toolbox\qt\math-toolbox.exe"
+      "%ROOT%\programs\math-toolbox\qt\math-toolbox-cpu.exe"
     ) do (
       if exist %%e "!WINDEPLOY!" --release --no-translations %%e >nul
     )
@@ -168,6 +170,8 @@ echo   %ROOT%\programs\micro-particles\qt\micro-particles.exe    ^(GPU, if CUDA 
 echo   %ROOT%\programs\micro-particles\qt\micro-particles-cpu.exe ^(CPU^)
 echo   %ROOT%\programs\fluid-particles\qt\fluid-particles.exe        ^(GPU, if CUDA found^)
 echo   %ROOT%\programs\fluid-particles\qt\fluid-particles-cpu.exe   ^(CPU^)
+echo   %ROOT%\programs\math-toolbox\qt\math-toolbox.exe         ^(GPU, if CUDA found^)
+echo   %ROOT%\programs\math-toolbox\qt\math-toolbox-cpu.exe     ^(CPU + SLEEF^)
 echo.
 echo Note: Qt runtime DLLs were deployed next to the exes; the programs can be launched directly.
 exit /b 0

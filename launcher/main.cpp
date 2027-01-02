@@ -72,6 +72,11 @@ QVector<ProgramDef> programDefs() {
           QString::fromUtf8("粒子流体力学：PBF 位置动力学模拟不可压缩流体，支持溃坝 / 液滴 / 对撞水柱 / 波浪池预设，实时搅动与加料。"),
           QStringLiteral("FLUID DYNAMICS"),
           { QStringLiteral("CUDA"), QStringLiteral("PBF"), QStringLiteral("OpenMP") } },
+        { QStringLiteral("math-toolbox"),
+          QString::fromUtf8("Desmos离线复刻版"),
+          QString::fromUtf8("Desmos 离线复刻版：LaTeX 表达式存储、显式/隐式/不等式/参数/极坐标绘图、定积分与分布、矩阵/列表/统计/推论、滑杆与动作，CPU(AVX2+SLEEF) 与 NVIDIA CUDA 双引擎。"),
+          QStringLiteral("DESMOS OFFLINE"),
+          { QStringLiteral("CUDA"), QStringLiteral("SLEEF"), QStringLiteral("AVX2") } },
     };
 }
 
@@ -94,6 +99,7 @@ QString normalizeProgramId(QString id) {
     if (id == "gravity" || id == "nbody" || id == "nbodyqt") return QStringLiteral("nbody-gravity");
     if (id == "micro" || id == "particles" || id == "nbodyqt-test") return QStringLiteral("micro-particles");
     if (id == "fluid" || id == "sph" || id == "pbf" || id == "fluid-dynamics") return QStringLiteral("fluid-particles");
+    if (id == "math" || id == "math-toolbox" || id == "calculator" || id == "desmos" || id == "graph") return QStringLiteral("math-toolbox");
     return id;
 }
 
@@ -249,6 +255,25 @@ QPixmap makeProgramIcon(const QString& id) {
             wp.quadTo(c.x() + 9.5, y0 + 4.0, c.x() + 19.0, y0);
             p.drawPath(wp);
         }
+    } else if (id == QLatin1String("math-toolbox")) {
+        // 坐标轴 + 抛物线 + 圆
+        QPen ax(QColor(200, 220, 255, 190));
+        ax.setWidthF(1.3);
+        p.setPen(ax);
+        p.drawLine(QPointF(c.x() - 22.0, c.y()), QPointF(c.x() + 22.0, c.y()));
+        p.drawLine(QPointF(c.x(), c.y() - 20.0), QPointF(c.x(), c.y() + 20.0));
+        QPainterPath parabola;
+        parabola.moveTo(c.x() - 20.0, c.y() - 16.0);
+        parabola.quadTo(c.x(), c.y() + 26.0, c.x() + 20.0, c.y() - 16.0);
+        QPen pc(QColor(110, 175, 255, 240));
+        pc.setWidthF(2.0);
+        p.setPen(pc);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(parabola);
+        QPen cc(QColor(255, 150, 130, 230));
+        cc.setWidthF(1.8);
+        p.setPen(cc);
+        p.drawEllipse(c, 15.0, 15.0);
     } else {
         struct Dot { qreal x, y, r; int cr, cg, cb; };
         const Dot dots[] = {
@@ -1156,7 +1181,7 @@ int main(int argc, char** argv) {
     QCommandLineOption listOpt(QStringList() << QStringLiteral("l") << QStringLiteral("list"),
         QString::fromUtf8("列出子程序与插件后退出"));
     QCommandLineOption openOpt(QStringLiteral("open"),
-        QString::fromUtf8("启动指定子程序后退出 (nbody-gravity | micro-particles | fluid-particles)"), QStringLiteral("id"));
+        QString::fromUtf8("启动指定子程序后退出 (nbody-gravity | micro-particles | fluid-particles | math-toolbox)"), QStringLiteral("id"));
     QCommandLineOption pluginDirOpt(QStringLiteral("plugin-dir"),
         QString::fromUtf8("打印用户插件目录后退出"));
     QCommandLineOption manageOpt(QStringList() << QStringLiteral("p") << QStringLiteral("plugins"),

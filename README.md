@@ -16,9 +16,10 @@
 | **N体万有引力系统模拟** | `programs/nbody-gravity/`；`programs/nbody-gravity/qt/nbody-gravity` | NBody `main` 分支 | Qt5 + OpenGL + CUDA 的 N 体引力沙盘；含 Web 版（WebGL2 + Rust/WASM）。预设：双星、八字三体、星团、星云、宇宙。 |
 | **微观粒子模拟** | `programs/micro-particles/`；`programs/micro-particles/qt/micro-particles` | NBody `test` 分支 | Qt5 + OpenGL + CUDA；在 N 体模式外增加 3D 微观粒子物理模式（电荷、洛伦兹、强/弱作用、SU(2) 格点等）。Web 版沿用 NBody 的 Web 实现，仅含 N 体引力。 |
 | **流体力学（粒子模拟）** | `programs/fluid-particles/`；`programs/fluid-particles/qt/fluid-particles-cpu` | 本仓库新增 | 2D PBF 粒子流体（溃坝 / 液滴 / 对撞水柱 / 波浪池预设），CUDA GPU + CPU AVX2+OpenMP 双引擎，Qt5 QPainter 连续液面渲染（不依赖 OpenGL），可调壁面弹性反弹，实时搅动与加料。 |
-| **主入口 launcher** | 根目录 `physics-simulator` | 本仓库新增 | 统一启动三个子程序，管理语言与 UI 插件，显示构建状态与当前语言/主题。 |
+| **Desmos离线复刻版 (math-toolbox)** | `programs/math-toolbox/`；`programs/math-toolbox/qt/math-toolbox-cpu` | 本仓库新增 | Desmos 风格数学工具箱：LaTeX 表达式、隐式/不等式/参数/极坐标绘图、定积分/分布/矩阵/列表/统计/推论、滑杆与动作；CPU(AVX2+SLEEF) 与 CUDA 双引擎。 |
+| **主入口 launcher** | 根目录 `physics-simulator` | 本仓库新增 | 统一启动四个子程序，管理语言与 UI 插件，显示构建状态与当前语言/主题。 |
 
-两个原 NBody 子程序各自保留完整的原 README（功能、构建、存档格式、测试与性能记录等），见下文子章节；流体力学子程序见 [programs/fluid-particles/README.md](programs/fluid-particles/README.md)。
+两个原 NBody 子程序各自保留完整的原 README（功能、构建、存档格式、测试与性能记录等），见下文子章节；流体力学子程序见 [programs/fluid-particles/README.md](programs/fluid-particles/README.md)，数学工具箱见 [programs/math-toolbox/README.md](programs/math-toolbox/README.md)。
 
 ## 快速开始
 
@@ -26,12 +27,13 @@
 （`nvcc`）与 NVIDIA GPU，建议 Ampere 及以上。构建脚本会自动探测 `nvcc` 与 GPU 架构。
 
 ```bash
-# 在仓库根目录: 构建主入口 + 三个 Qt 子程序
+# 在仓库根目录: 构建主入口 + 四个 Qt 子程序
 bash build.sh
 ./physics-simulator                 # 启动主入口
 ./physics-simulator --open nbody-gravity
 ./physics-simulator --open micro-particles
 ./physics-simulator --open fluid-particles
+./physics-simulator --open math-toolbox
 
 # 直接运行子程序（不经过主入口）
 ./programs/nbody-gravity/qt/nbody-gravity
@@ -39,11 +41,12 @@ bash build.sh
 ./programs/nbody-gravity/qt/nbody-gravity-cpu             # CPU 引擎 (AVX2+OpenMP)
 ./programs/micro-particles/qt/micro-particles-cpu --threads auto
 ./programs/fluid-particles/qt/fluid-particles-cpu --preset 0   # 2D PBF 粒子流体 (CPU)
+./programs/math-toolbox/qt/math-toolbox-cpu --preset 0         # Desmos离线复刻版 (CPU)
 ```
 
-- 构建脚本会输出七个可执行文件：根目录的 `physics-simulator`、三个 GPU 引擎（`nbody-gravity` / `micro-particles` /
-  `fluid-particles`，CUDA）与三个 CPU 引擎（`nbody-gravity-cpu` / `micro-particles-cpu` / `fluid-particles-cpu`，
-  AVX2+FMA+OpenMP，不依赖 CUDA）。
+- 构建脚本会输出九个可执行文件：根目录的 `physics-simulator`、四个 GPU 引擎（`nbody-gravity` / `micro-particles` /
+  `fluid-particles` / `math-toolbox`，CUDA）与四个 CPU 引擎（`nbody-gravity-cpu` / `micro-particles-cpu` /
+  `fluid-particles-cpu` / `math-toolbox-cpu`，AVX2+FMA+OpenMP，不依赖 CUDA）。
 - 可用 `NVCC=/path/to/nvcc ARCH=sm_89 bash build.sh` 覆盖自动探测。
 - 只构建主入口：`cd launcher && bash build.sh`；只构建某个子程序：在该子程序的 `qt/` 目录执行 `bash build.sh`。
 - 默认语言为「自动（跟随系统）」：简体/繁体中文与英文可自动识别，其它语言回退英文；见下文「语言」。
@@ -89,6 +92,18 @@ build.bat
 cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH=C:/Qt/5.15.2/msvc2019_64 -DCMAKE_CUDA_ARCHITECTURES=86
 cmake --build build --config Release --parallel
 ```
+
+内存安全加固与回归（默认关闭，不影响常规构建）：
+
+- MSVC 默认启用 `/GS`、`/sdl`（Debug 追加 `/RTC1`），GCC/Clang 保留 `-fstack-protector-strong`、`-D_FORTIFY_SOURCE=2`；
+- `-DPS_ENABLE_ASAN=ON` 开启 AddressSanitizer（MSVC 需把 `clang_rt.asan_dynamic-x86_64.dll` 所在目录加入 PATH）；GCC/Clang 另支持 `-DPS_ENABLE_UBSAN=ON`；
+- `bash tools/safety/run_sanitizers.sh` 一键构建 ASan 目标并跑预设/实时输入/400 层深嵌套/畸形 LaTeX 边界回归；`PS_RUN_CUDA_SANITIZER=1` 时额外尝试 CUDA `compute-sanitizer --tool memcheck`；
+- 解析器、序列化与排版共用深度上限 `mt::kMaxExprDepth = 96`，防止超深嵌套导致栈溢出；命令行数值解析统一走 `common/ps_safe.h`。
+
+安全 Rust 模块：
+
+- **WASM 物理核**（`programs/*/physics/src/lib.rs`）：全部 SoA 状态收进 `#[repr(C)] State`，算法函数均为安全 `&mut State` + 切片访问，`unsafe` 只保留在 WASM 导出边界（零拷贝指针与 `state()`）；`cargo test` 及 `node physics/test_wasm.mjs` 验证，数值与重构前逐位一致。
+- **数学工具箱 LaTeX 预处理**（`programs/math-toolbox/rust/`）：safe Rust + `cxx` FFI 替换 `preprocessLatex` 的裸字符串切片；CMake 选项 `PS_USE_RUST_LATEX=ON`（默认，需 cargo；ASan 构建自动回退 C++），可执行文件无需额外运行时依赖。
 
 - `build.bat` 支持的环境变量：`QTDIR`（Qt5 MSVC 路径）、`CUDA_PATH`（CUDA Toolkit）、`ARCH`（GPU 架构，默认用
   `nvidia-smi` 探测计算能力，失败回退 `86`）、`BUILD_TYPE`（默认 `Release`）、`NO_GPU=1` / `NO_CPU=1`（跳过对应引擎）、

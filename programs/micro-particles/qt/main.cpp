@@ -56,25 +56,11 @@
 #include <cstdint>
 #include "sim.h"
 #include "ps_common.h"
+#include "ps_safe.h"
 #include <csignal>
 #include <cstdlib>
 
-// 命令行数值安全解析: 拒绝非数字/NaN/Inf/越界, 避免 lround/atoi 溢出 UB
-static bool parse_finite_double(const char* s, double& out) {
-  if (!s || !*s) return false;
-  errno = 0;
-  char* endp = nullptr;
-  double v = strtod(s, &endp);
-  if (errno == ERANGE || endp == s || *endp != '\0' || !std::isfinite(v)) return false;
-  out = v;
-  return true;
-}
-static bool parse_bounded_arg(const char* s, double lo, double hi, double& out) {
-  double v = 0;
-  if (!parse_finite_double(s, v) || v < lo || v > hi) return false;
-  out = v;
-  return true;
-}
+using ps::parse_bounded_arg;
 
 // ---- 调试: 崩溃定位 ----
 // 段错误时仅使用 async-signal-safe 的 write/_exit, 不在信号处理器里 fprintf/backtrace

@@ -1579,21 +1579,30 @@ static bool winPathHasUntrustedWrite(const QString& path, bool isDir) {
     return untrusted;
 }
 
-static bool trustedDirComponent(const QString& path) {
+static bool trustedDirComponent(const QString& path, bool checkAcl) {
     const QFileInfo fi(path);
     if (!fi.exists() || !fi.isDir()) return false;
     const QString native = QDir::toNativeSeparators(path);
     const DWORD attrs = GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
-    return !winPathHasUntrustedWrite(path, true);
+    return !checkAcl || !winPathHasUntrustedWrite(path, true);
 }
 
 static bool trustedDirChain(const QString& dir) {
     const QString canon = QFileInfo(dir).canonicalFilePath();
     if (canon.isEmpty()) return false;
+    const QString home = QDir::cleanPath(QDir::homePath());
     QString cur = QDir::cleanPath(canon);
     for (;;) {
-        if (!trustedDirComponent(cur)) return false;
+        // 家目录及其上级由系统/用户自身管理, 默认 ACL 常含宽泛写 ACE;
+        // 这些祖先只校验存在性与无重解析点, 对安装目录及其子目录仍执行严格 ACL 校验。
+        const QString curTrim = (cur.size() > 3 && cur.endsWith(QLatin1Char('/')))
+            ? cur.chopped(1) : cur;
+        // 盘符根目录 (如 C:/) 同样由系统管理, 豁免宽泛 ACL 检查
+        const bool homeOrAbove = curTrim.size() <= 3 ||
+            (!home.isEmpty() && (curTrim.compare(home, Qt::CaseInsensitive) == 0 ||
+             home.startsWith(curTrim + QLatin1Char('/'), Qt::CaseInsensitive)));
+        if (!trustedDirComponent(cur, !homeOrAbove)) return false;
         const int slash = cur.lastIndexOf(QLatin1Char('/'));
         if (slash < 0) break;
         QString up = cur.left(slash);
@@ -1674,6 +1683,9 @@ QString ps::findProgramBinaryVariant(const QString& id, const QString& variant) 
     } else if (id == "fluid-particles") {
         names << QStringLiteral("fluid-particles");
         envVars << QStringLiteral("PHYSICS_SIM_FLUID_BIN");
+    } else if (id == "math-toolbox") {
+        names << QStringLiteral("math-toolbox");
+        envVars << QStringLiteral("PHYSICS_SIM_MATH_BIN");
     } else {
         names << id;
     }

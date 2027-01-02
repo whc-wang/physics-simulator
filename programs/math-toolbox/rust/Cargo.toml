@@ -1,0 +1,18 @@
+[package]
+name = "mt-latex-safe"
+version = "0.1.0"
+edition = "2021"
+description = "Safe Rust LaTeX preprocessing for the offline Desmos math toolbox"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+cxx = "=1.0.206"
+
+[build-dependencies]
+cxx-build = "=1.0.206"
+
+[profile.release]
+opt-level = 3
+panic = "abort"

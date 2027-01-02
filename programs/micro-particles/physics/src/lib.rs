@@ -1,4 +1,4 @@
-// N 体引力沙盘 - 物理引擎 (编译目标: wasm32-unknown-unknown, no_std)
+// 微观粒子沙盘 - 物理引擎 (编译目标: wasm32-unknown-unknown, no_std)
 //
 // 数据布局: 结构拆分数组 (SoA), 全部放在 WASM 线性内存的静态区,
 // JS 侧通过导出的指针直接建立 Float32Array 视图读取, 零拷贝。
@@ -32,30 +32,55 @@ const THETA2: f32 = 1.0; // theta = 1.0 (平方比较; 与 Qt 版一致)
 const LIGHT_MASS: f32 = 2.0;   // 轻粒子阈值 (不合并, 气体行为)
 const TSTRIDE: usize = 8;
 
-static mut TN: usize = 0;
-static mut TREE_OVERFLOW: bool = false; // 节点数触及 NODE_CAP 时中止建树, 改走精确直和回退
-static mut NT: [f32; NODE_CAP * TSTRIDE] = [0.0; NODE_CAP * TSTRIDE];
-static mut NCX: [f32; NODE_CAP] = [0.0; NODE_CAP]; // 节点中心 (冷, 仅插入用)
-static mut NYC: [f32; NODE_CAP] = [0.0; NODE_CAP]; // 节点中心 (冷, 仅插入用)
-static mut TNEXT: [i32; CAP] = [-1; CAP]; // 叶内重合天体链
-static mut TSTACK: [i32; NODE_CAP] = [0; NODE_CAP]; // 遍历栈
+#[repr(C)]
+struct State {
+    tn: usize,
+    tree_overflow: bool,
+    nt: [f32; NODE_CAP * TSTRIDE],
+    ncx: [f32; NODE_CAP],
+    nyc: [f32; NODE_CAP],
+    tnext: [i32; CAP],
+    tstack: [i32; NODE_CAP],
+    skey: [u32; CAP],
+    sord: [u32; CAP],
+    sord2: [u32; CAP],
+    rcnt: [u32; 256],
+    n: usize,
+    px: [f32; CAP],
+    py: [f32; CAP],
+    vx: [f32; CAP],
+    vy: [f32; CAP],
+    ms: [f32; CAP],
+    axs: [f32; CAP],
+    ays: [f32; CAP],
+    pnc: usize,
+    pb: [f32; PREV_PTS * 2],
+    heavy: [u32; CAP],
+}
 
-// Morton 排序缓冲 (Z 序插入 → 空间局部性)
-static mut SKEY: [u32; CAP] = [0; CAP];
-static mut SORD: [u32; CAP] = [0; CAP];
-static mut SORD2: [u32; CAP] = [0; CAP];
-static mut RCNT: [u32; 256] = [0; 256];
+impl State {
+    const fn new() -> Self {
+        Self {
+            tn: 0, tree_overflow: false,
+            nt: [0.0; NODE_CAP * TSTRIDE],
+            ncx: [0.0; NODE_CAP], nyc: [0.0; NODE_CAP],
+            tnext: [0; CAP], tstack: [0; NODE_CAP],
+            skey: [0; CAP], sord: [0; CAP], sord2: [0; CAP], rcnt: [0; 256],
+            n: 0,
+            px: [0.0; CAP], py: [0.0; CAP], vx: [0.0; CAP], vy: [0.0; CAP],
+            ms: [0.0; CAP], axs: [0.0; CAP], ays: [0.0; CAP],
+            pnc: 0, pb: [0.0; PREV_PTS * 2], heavy: [0; CAP],
+        }
+    }
+}
 
-static mut N: usize = 0;
-static mut PX: [f32; CAP] = [0.0; CAP];
-static mut PY: [f32; CAP] = [0.0; CAP];
-static mut VX: [f32; CAP] = [0.0; CAP];
-static mut VY: [f32; CAP] = [0.0; CAP];
-static mut MS: [f32; CAP] = [0.0; CAP];
-static mut AXS: [f32; CAP] = [0.0; CAP];
-static mut AYS: [f32; CAP] = [0.0; CAP];
-static mut PNC: usize = 0;
-static mut PB: [f32; PREV_PTS * 2] = [0.0; PREV_PTS * 2];
+// 单线程 WASM: 唯一 unsafe 边界取得静态 State 的可变引用; 算法函数均为安全代码
+static mut STATE: State = State::new();
+
+#[inline(always)]
+unsafe fn state() -> &'static mut State {
+    unsafe { &mut *core::ptr::addr_of_mut!(STATE) }
+}
 
 // no_std 下没有 libm: 自己实现 sqrt (魔数法估初值 + 牛顿迭代) 与 cbrt
 #[inline(always)]
@@ -100,37 +125,37 @@ fn radius_of(m: f32) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn count() -> u32 {
-    unsafe { N as u32 }
+    unsafe { state().n as u32 }
 }
 
 #[no_mangle]
 pub extern "C" fn px_ptr() -> *const f32 {
-    &raw const PX as *const f32
+    unsafe { core::ptr::addr_of!(STATE.px) as *const f32 }
 }
 
 #[no_mangle]
 pub extern "C" fn py_ptr() -> *const f32 {
-    &raw const PY as *const f32
+    unsafe { core::ptr::addr_of!(STATE.py) as *const f32 }
 }
 
 #[no_mangle]
 pub extern "C" fn vx_ptr() -> *const f32 {
-    &raw const VX as *const f32
+    unsafe { core::ptr::addr_of!(STATE.vx) as *const f32 }
 }
 
 #[no_mangle]
 pub extern "C" fn vy_ptr() -> *const f32 {
-    &raw const VY as *const f32
+    unsafe { core::ptr::addr_of!(STATE.vy) as *const f32 }
 }
 
 #[no_mangle]
 pub extern "C" fn ms_ptr() -> *const f32 {
-    &raw const MS as *const f32
+    unsafe { core::ptr::addr_of!(STATE.ms) as *const f32 }
 }
 
 #[no_mangle]
 pub extern "C" fn pb_ptr() -> *const f32 {
-    &raw const PB as *const f32
+    unsafe { core::ptr::addr_of!(STATE.pb) as *const f32 }
 }
 
 #[no_mangle]
@@ -139,52 +164,57 @@ pub extern "C" fn add_body(x: f32, y: f32, vx: f32, vy: f32, m: f32) -> i32 {
         || !m.is_finite() || m <= 0.0 {
         return -1;
     }
-    unsafe {
-        if N >= CAP {
+    {
+        let st = unsafe { state() };
+        if st.n >= CAP {
             return -1;
         }
-        let i = N;
-        N += 1;
-        PX[i] = x;
-        PY[i] = y;
-        VX[i] = vx;
-        VY[i] = vy;
-        MS[i] = m;   // 与 Qt 版 add_bodies 一致, 不做静默质量钳制
+        let i = st.n;
+        st.n += 1;
+        st.px[i] = x;
+        st.py[i] = y;
+        st.vx[i] = vx;
+        st.vy[i] = vy;
+        st.ms[i] = m;   // 与 Qt 版 add_bodies 一致, 不做静默质量钳制
         i as i32
     }
 }
 
 #[no_mangle]
 pub extern "C" fn clear_bodies() {
-    unsafe { N = 0 }
+    {
+        let st = unsafe { state() };
+        st.n = 0;
+    }
 }
 
-fn remove(i: usize) {
-    unsafe {
-        let last = N - 1;
+fn remove(st: &mut State, i: usize) {
+    {
+                let last = st.n - 1;
         if i != last {
-            PX[i] = PX[last];
-            PY[i] = PY[last];
-            VX[i] = VX[last];
-            VY[i] = VY[last];
-            MS[i] = MS[last];
+            st.px[i] = st.px[last];
+            st.py[i] = st.py[last];
+            st.vx[i] = st.vx[last];
+            st.vy[i] = st.vy[last];
+            st.ms[i] = st.ms[last];
         }
-        N = last;
+        st.n = last;
     }
 }
 
 // 清除总动量 (整体平移), 让系统留在屏幕中央
 #[no_mangle]
 pub extern "C" fn zero_momentum() {
-    unsafe {
+    {
+        let st = unsafe { state() };
         let mut mx = 0.0;
         let mut my = 0.0;
         let mut mt = 0.0;
         let mut i = 0;
-        while i < N {
-            mx += VX[i] * MS[i];
-            my += VY[i] * MS[i];
-            mt += MS[i];
+        while i < st.n {
+            mx += st.vx[i] * st.ms[i];
+            my += st.vy[i] * st.ms[i];
+            mt += st.ms[i];
             i += 1;
         }
         if mt <= 0.0 {
@@ -193,9 +223,9 @@ pub extern "C" fn zero_momentum() {
         mx /= mt;
         my /= mt;
         i = 0;
-        while i < N {
-            VX[i] -= mx;
-            VY[i] -= my;
+        while i < st.n {
+            st.vx[i] -= mx;
+            st.vy[i] -= my;
             i += 1;
         }
     }
@@ -207,11 +237,12 @@ pub extern "C" fn remove_outside(bound: f32) {
     if !bound.is_finite() || bound <= 0.0 {
         return;
     }
-    unsafe {
+    {
+        let st = unsafe { state() };
         let mut i = 0;
-        while i < N {
-            if PX[i].abs() > bound || PY[i].abs() > bound {
-                remove(i);
+        while i < st.n {
+            if st.px[i].abs() > bound || st.py[i].abs() > bound {
+                remove(st, i);
             } else {
                 i += 1;
             }
@@ -222,31 +253,31 @@ pub extern "C" fn remove_outside(bound: f32) {
 // ---- Barnes-Hut 四叉树 ----
 
 #[inline(always)]
-unsafe fn quadrant(node: usize, x: f32, y: f32) -> usize {
+fn quadrant(st: &State, node: usize, x: f32, y: f32) -> usize {
     // bit0 = x 半平面, bit1 = y 半平面 (中心在冷数组 NCX/NYC)
-    (((x > NCX[node]) as usize) | (((y > NYC[node]) as usize) << 1)) as usize
+    (((x > st.ncx[node]) as usize) | (((y > st.nyc[node]) as usize) << 1)) as usize
 }
 
 // 在 node 的 q 象限创建子节点, 返回其索引
 #[inline(always)]
-unsafe fn make_child(node: usize, q: usize) -> usize {
+fn make_child(st: &mut State, node: usize, q: usize) -> usize {
     // 容量护栏: 任何调用路径 (分裂/内部下降) 都不得越过 NODE_CAP 写 NT/NCX/NYC。
     // 返回 usize::MAX 表示树满; build_tree 置 TREE_OVERFLOW, step 改走精确直和。
-    if TN >= NODE_CAP {
-        TREE_OVERFLOW = true;
+    if st.tn >= NODE_CAP {
+        st.tree_overflow = true;
         return usize::MAX;
     }
     let b = node * TSTRIDE;
-    let nn = TN;
-    TN += 1;
-    NT[b + 4 + q] = (nn + 1) as f32;   // 内部子节点编码: 索引+1
+    let nn = st.tn;
+    st.tn += 1;
+    st.nt[b + 4 + q] = (nn + 1) as f32;   // 内部子节点编码: 索引+1
     let c = nn * TSTRIDE;
     // 关键: 新节点全部字段清零, 否则会复用上一帧树的陈旧索引导致死循环
-    for k in 0..TSTRIDE { NT[c + k] = 0.0; }
-    let hs = NT[b + 3] * 0.5;
-    NT[c + 3] = hs;
-    NCX[nn] = NCX[node] + if q & 1 == 1 { hs } else { -hs };
-    NYC[nn] = NYC[node] + if q & 2 == 2 { hs } else { -hs };
+    for k in 0..TSTRIDE { st.nt[c + k] = 0.0; }
+    let hs = st.nt[b + 3] * 0.5;
+    st.nt[c + 3] = hs;
+    st.ncx[nn] = st.ncx[node] + if q & 1 == 1 { hs } else { -hs };
+    st.nyc[nn] = st.nyc[node] + if q & 2 == 2 { hs } else { -hs };
     nn
 }
 
@@ -262,27 +293,27 @@ fn part1by1(mut x: u32) -> u32 {
 }
 
 // 按 Morton 码对天体索引做 LSD 基数排序 (4 趟 × 8bit, O(N))
-unsafe fn morton_sort(n: usize) {
-    let mut xmin = PX[0];
-    let mut xmax = PX[0];
-    let mut ymin = PY[0];
-    let mut ymax = PY[0];
+fn morton_sort(st: &mut State, n: usize) {
+    let mut xmin = st.px[0];
+    let mut xmax = st.px[0];
+    let mut ymin = st.py[0];
+    let mut ymax = st.py[0];
     let mut i = 0;
     while i < n {
-        if PX[i] < xmin { xmin = PX[i]; }
-        if PX[i] > xmax { xmax = PX[i]; }
-        if PY[i] < ymin { ymin = PY[i]; }
-        if PY[i] > ymax { ymax = PY[i]; }
+        if st.px[i] < xmin { xmin = st.px[i]; }
+        if st.px[i] > xmax { xmax = st.px[i]; }
+        if st.py[i] < ymin { ymin = st.py[i]; }
+        if st.py[i] > ymax { ymax = st.py[i]; }
         i += 1;
     }
     let sx = (xmax - xmin).max(1e-6);
     let sy = (ymax - ymin).max(1e-6);
     i = 0;
     while i < n {
-        let u = (((PX[i] - xmin) / sx) * 65535.0).min(65535.0) as u32;
-        let v = (((PY[i] - ymin) / sy) * 65535.0).min(65535.0) as u32;
-        SKEY[i] = part1by1(u) | (part1by1(v) << 1);
-        SORD[i] = i as u32;
+        let u = (((st.px[i] - xmin) / sx) * 65535.0).min(65535.0) as u32;
+        let v = (((st.py[i] - ymin) / sy) * 65535.0).min(65535.0) as u32;
+        st.skey[i] = part1by1(u) | (part1by1(v) << 1);
+        st.sord[i] = i as u32;
         i += 1;
     }
     // LSD 基数排序: 4 趟 × 8bit (SORD → SORD2 → SORD → ... 偶数趟后结果在 SORD)
@@ -290,30 +321,30 @@ unsafe fn morton_sort(n: usize) {
     let mut pass = 0;
     while pass < 4 {
         let shift = pass * 8;
-        // 直接下标写静态数组, 避免对 static mut 建 &mut 引用 (Rust 2024 static_mut_refs UB 风险)
+        // 通过 State 字段切片访问, 全部为安全代码
         let mut c = 0usize;
-        while c < 256 { RCNT[c] = 0; c += 1; }
+        while c < 256 { st.rcnt[c] = 0; c += 1; }
         let mut i = 0;
         while i < n {
-            let idx = if from_a { SORD[i] } else { SORD2[i] };
-            let d = ((SKEY[idx as usize] >> shift) & 0xFF) as usize;
-            RCNT[d] += 1;
+            let idx = if from_a { st.sord[i] } else { st.sord2[i] };
+            let d = ((st.skey[idx as usize] >> shift) & 0xFF) as usize;
+            st.rcnt[d] += 1;
             i += 1;
         }
         let mut sum = 0u32;
         i = 0;
         while i < 256 {
-            let c = RCNT[i];
-            RCNT[i] = sum;
+            let c = st.rcnt[i];
+            st.rcnt[i] = sum;
             sum += c;
             i += 1;
         }
         i = 0;
         while i < n {
-            let idx = if from_a { SORD[i] } else { SORD2[i] };
-            let d = ((SKEY[idx as usize] >> shift) & 0xFF) as usize;
-            if from_a { SORD2[RCNT[d] as usize] = idx; } else { SORD[RCNT[d] as usize] = idx; }
-            RCNT[d] += 1;
+            let idx = if from_a { st.sord[i] } else { st.sord2[i] };
+            let d = ((st.skey[idx as usize] >> shift) & 0xFF) as usize;
+            if from_a { st.sord2[st.rcnt[d] as usize] = idx; } else { st.sord[st.rcnt[d] as usize] = idx; }
+            st.rcnt[d] += 1;
             i += 1;
         }
         from_a = !from_a;
@@ -323,83 +354,83 @@ unsafe fn morton_sort(n: usize) {
 }
 
 // 插入一个天体 (沿途累计质量与质心和)
-unsafe fn insert_body(i: usize) {
-    if TREE_OVERFLOW { return; }
-    let mi = MS[i];
-    let xi = PX[i];
-    let yi = PY[i];
+fn insert_body(st: &mut State, i: usize) {
+    if st.tree_overflow { return; }
+    let mi = st.ms[i];
+    let xi = st.px[i];
+    let yi = st.py[i];
     let mut node = 0usize;
     let mut depth = 0u32;
     loop {
         let b = node * TSTRIDE;
-        let c0 = NT[b + 4] as i32;
-        if c0 == 0 && NT[b] == 0.0 {
+        let c0 = st.nt[b + 4] as i32;
+        if c0 == 0 && st.nt[b] == 0.0 {
             // 空叶: 累计并放入 (编码: c0 = -(i+1))
-            NT[b] = mi;
-            NT[b + 1] = xi * mi;
-            NT[b + 2] = yi * mi;
-            NT[b + 4] = -(i as f32 + 1.0);
-            TNEXT[i] = -1;
+            st.nt[b] = mi;
+            st.nt[b + 1] = xi * mi;
+            st.nt[b + 2] = yi * mi;
+            st.nt[b + 4] = -(i as f32 + 1.0);
+            st.tnext[i] = -1;
             return;
         }
         // 累计质量与质心和 (内部节点 / 占用叶)
-        NT[b] += mi;
-        NT[b + 1] += xi * mi;
-        NT[b + 2] += yi * mi;
+        st.nt[b] += mi;
+        st.nt[b + 1] += xi * mi;
+        st.nt[b + 2] += yi * mi;
         if c0 < 0 {
             // 占用叶
-            if depth >= MAX_DEPTH || TN >= NODE_CAP - 4 {
+            if depth >= MAX_DEPTH || st.tn >= NODE_CAP - 4 {
                 // 深度/容量上限: 链到旧链首
-                TNEXT[i] = -c0 - 1;
-                NT[b + 4] = -(i as f32 + 1.0);
+                st.tnext[i] = -c0 - 1;
+                st.nt[b + 4] = -(i as f32 + 1.0);
                 return;
             }
             // 分裂: 把旧链下推到子节点
-            NT[b + 4] = 0.0;
+            st.nt[b + 4] = 0.0;
             let mut j = -c0 - 1;
             while j != -1 {
                 let ju = j as usize;
-                let nj = TNEXT[ju];
-                TNEXT[ju] = -1;
-                let qj = quadrant(node, PX[ju], PY[ju]);
+                let nj = st.tnext[ju];
+                st.tnext[ju] = -1;
+                let qj = quadrant(st, node, st.px[ju], st.py[ju]);
                 // 同一象限可能有多个旧天体: 复用已创建的子节点并累加质量/质心/链,
                 // 否则 make_child 会覆盖父槽位, 使先前子节点成为孤儿 (父质量仍计入但遍历不可达)。
                 let slot = b + 4 + qj;
-                let old_child = NT[slot] as i32;
-                let cj = if old_child == 0 { make_child(node, qj) } else { (old_child - 1) as usize };
+                let old_child = st.nt[slot] as i32;
+                let cj = if old_child == 0 { make_child(st, node, qj) } else { (old_child - 1) as usize };
                 if cj == usize::MAX { return; }
                 let cb = cj * TSTRIDE;
-                let cur_head = NT[cb + 4] as i32;
+                let cur_head = st.nt[cb + 4] as i32;
                 if cur_head == 0 {
-                    NT[cb] = MS[ju];
-                    NT[cb + 1] = PX[ju] * MS[ju];
-                    NT[cb + 2] = PY[ju] * MS[ju];
-                    NT[cb + 4] = -(j as f32 + 1.0);
+                    st.nt[cb] = st.ms[ju];
+                    st.nt[cb + 1] = st.px[ju] * st.ms[ju];
+                    st.nt[cb + 2] = st.py[ju] * st.ms[ju];
+                    st.nt[cb + 4] = -(j as f32 + 1.0);
                 } else {
                     // 子节点已是占用叶: 把 j 压入叶链并累计质量/质心
-                    TNEXT[ju] = -cur_head - 1;
-                    NT[cb] += MS[ju];
-                    NT[cb + 1] += PX[ju] * MS[ju];
-                    NT[cb + 2] += PY[ju] * MS[ju];
-                    NT[cb + 4] = -(j as f32 + 1.0);
+                    st.tnext[ju] = -cur_head - 1;
+                    st.nt[cb] += st.ms[ju];
+                    st.nt[cb + 1] += st.px[ju] * st.ms[ju];
+                    st.nt[cb + 2] += st.py[ju] * st.ms[ju];
+                    st.nt[cb + 4] = -(j as f32 + 1.0);
                 }
                 j = nj;
             }
             // 继续 loop: i 沿内部节点路径下降 (空叶分支会累计 i 到子节点)
-            let q = quadrant(node, xi, yi);
-            let cc = NT[b + 4 + q] as i32;
+            let q = quadrant(st, node, xi, yi);
+            let cc = st.nt[b + 4 + q] as i32;
             node = if cc == 0 {
-                let c = make_child(node, q);
+                let c = make_child(st, node, q);
                 if c == usize::MAX { return; }
                 c
             } else { (cc - 1) as usize };
             depth += 1;
         } else {
             // 内部节点: 下降 (容量由 make_child 内部统一检查)
-            let q = quadrant(node, xi, yi);
-            let cc = NT[b + 4 + q] as i32;
+            let q = quadrant(st, node, xi, yi);
+            let cc = st.nt[b + 4 + q] as i32;
             node = if cc == 0 {
-                let c = make_child(node, q);
+                let c = make_child(st, node, q);
                 if c == usize::MAX { return; }
                 c
             } else { (cc - 1) as usize };
@@ -409,84 +440,84 @@ unsafe fn insert_body(i: usize) {
 }
 
 // 构建四叉树并把节点质心归一化
-unsafe fn build_tree() {
-    let n = N;
+fn build_tree(st: &mut State) {
+    let n = st.n;
     // 包围盒
-    let mut xmin = PX[0];
-    let mut xmax = PX[0];
-    let mut ymin = PY[0];
-    let mut ymax = PY[0];
+    let mut xmin = st.px[0];
+    let mut xmax = st.px[0];
+    let mut ymin = st.py[0];
+    let mut ymax = st.py[0];
     let mut i = 1;
     while i < n {
-        if PX[i] < xmin { xmin = PX[i]; }
-        if PX[i] > xmax { xmax = PX[i]; }
-        if PY[i] < ymin { ymin = PY[i]; }
-        if PY[i] > ymax { ymax = PY[i]; }
+        if st.px[i] < xmin { xmin = st.px[i]; }
+        if st.px[i] > xmax { xmax = st.px[i]; }
+        if st.py[i] < ymin { ymin = st.py[i]; }
+        if st.py[i] > ymax { ymax = st.py[i]; }
         i += 1;
     }
-    TN = 1;
-    TREE_OVERFLOW = false;
-    for k in 0..TSTRIDE { NT[k] = 0.0; }
-    NCX[0] = (xmin + xmax) * 0.5;
-    NYC[0] = (ymin + ymax) * 0.5;
-    NT[3] = (xmax - xmin).max(ymax - ymin) * 0.55 + 0.01;
+    st.tn = 1;
+    st.tree_overflow = false;
+    for k in 0..TSTRIDE { st.nt[k] = 0.0; }
+    st.ncx[0] = (xmin + xmax) * 0.5;
+    st.nyc[0] = (ymin + ymax) * 0.5;
+    st.nt[3] = (xmax - xmin).max(ymax - ymin) * 0.55 + 0.01;
     // Morton 排序后按 Z 序插入 (空间相邻的天体 → 节点分配相邻)
-    morton_sort(n);
+    morton_sort(st, n);
     i = 0;
-    while i < n && !TREE_OVERFLOW {
-        insert_body(SORD[i] as usize);
+    while i < n && !st.tree_overflow {
+        insert_body(st, st.sord[i] as usize);
         i += 1;
     }
-    if TREE_OVERFLOW { return; }   // 树满: 不归一化残缺树, step 改走直和
+    if st.tree_overflow { return; }   // 树满: 不归一化残缺树, step 改走直和
     // 质心归一化 (热循环里省去除法)
     i = 0;
-    while i < TN {
+    while i < st.tn {
         let b = i * TSTRIDE;
-        let m = NT[b];
+        let m = st.nt[b];
         if m > 0.0 {
-            NT[b + 1] /= m;
-            NT[b + 2] /= m;
+            st.nt[b + 1] /= m;
+            st.nt[b + 2] /= m;
         }
         i += 1;
     }
 }
 
 // BH 遍历计算天体 i 的加速度
-unsafe fn accel_bh(i: usize, g: f32, e2: f32) -> (f32, f32) {
-    let xi = PX[i];
-    let yi = PY[i];
-    TSTACK[0] = 0;
+fn accel_bh(st: &mut State, i: usize, g: f32, e2: f32) -> (f32, f32) {
+    let xi = st.px[i];
+    let yi = st.py[i];
+    st.tstack[0] = 0;
     let mut sp = 1usize;
     let mut ax = 0.0;
     let mut ay = 0.0;
     while sp > 0 {
         sp -= 1;
-        let node = TSTACK[sp] as usize;
+        let node = st.tstack[sp] as usize;
         let b = node * TSTRIDE;
-        let m = NT[b];
+        let m = st.nt[b];
         if m <= 0.0 { continue; }
-        let c0 = NT[b + 4] as i32;
+        let c0 = st.nt[b + 4] as i32;
         if c0 < 0 {
             // 占用叶: 直接对链中天体求对 (跳过自身)
             let mut j = -c0 - 1;
             while j != -1 {
                 let ju = j as usize;
                 if ju != i {
-                    let dx = PX[ju] - xi;
-                    let dy = PY[ju] - yi;
+                    let dx = st.px[ju] - xi;
+                    let dy = st.py[ju] - yi;
                     let d2 = dx * dx + dy * dy + e2;
-                    let w = g * MS[ju] / (d2 * sqrt(d2));
+                    let w = g * st.ms[ju] / (d2 * sqrt(d2));
                     ax += dx * w;
                     ay += dy * w;
                 }
-                j = TNEXT[ju];
+                j = st.tnext[ju];
             }
         } else {
-            let dx = NT[b + 1] - xi;
-            let dy = NT[b + 2] - yi;
+            let dx = st.nt[b + 1] - xi;
+            let dy = st.nt[b + 2] - yi;
             let d2 = dx * dx + dy * dy + e2;
             // BH 判据: (节点边长)² < theta² * d² → 远节点整团近似
-            let s = NT[b + 3] * 2.0;
+            let s = st.nt[b + 3] * 2.0;
             if s * s < THETA2 * d2 {
                 let w = g * m / (d2 * sqrt(d2));
                 ax += dx * w;
@@ -494,9 +525,9 @@ unsafe fn accel_bh(i: usize, g: f32, e2: f32) -> (f32, f32) {
             } else {
                 let mut k = 0;
                 while k < 4 {
-                    let c = NT[b + 4 + k] as i32;
+                    let c = st.nt[b + 4 + k] as i32;
                     if c > 0 {
-                        TSTACK[sp] = c - 1;
+                        st.tstack[sp] = c - 1;
                         sp += 1;
                     }
                     k += 1;
@@ -510,16 +541,14 @@ unsafe fn accel_bh(i: usize, g: f32, e2: f32) -> (f32, f32) {
 // 碰撞合并扫描: 距离小于两半径之和时按动量守恒吸积。
 // 只有重天体 (质量 >= LIGHT_MASS) 参与合并 → 先收集重天体索引再两两检查,
 // 纯轻粒子场景 (星云) 直接跳过, 避免 O(N²) 扫描拖垮大量粒子时的帧率。
-static mut HEAVY: [u32; CAP] = [0; CAP];
-
-fn collide() {
-    unsafe {
-        // 收集重天体索引
+fn collide(st: &mut State) {
+    {
+                // 收集重天体索引
         let mut hn = 0usize;
         let mut i = 0;
-        while i < N {
-            if MS[i] >= LIGHT_MASS {
-                HEAVY[hn] = i as u32;
+        while i < st.n {
+            if st.ms[i] >= LIGHT_MASS {
+                st.heavy[hn] = i as u32;
                 hn += 1;
             }
             i += 1;
@@ -533,9 +562,9 @@ fn collide() {
             // 每轮重收集 (合并后索引会变)
             let mut hn2 = 0usize;
             i = 0;
-            while i < N {
-                if MS[i] >= LIGHT_MASS {
-                    HEAVY[hn2] = i as u32;
+            while i < st.n {
+                if st.ms[i] >= LIGHT_MASS {
+                    st.heavy[hn2] = i as u32;
                     hn2 += 1;
                 }
                 i += 1;
@@ -545,21 +574,21 @@ fn collide() {
             }
             let mut a = 0;
             while a < hn2 {
-                let ia = HEAVY[a] as usize;
+                let ia = st.heavy[a] as usize;
                 let mut b = a + 1;
                 while b < hn2 {
-                    let ib = HEAVY[b] as usize;
-                    let dx = PX[ib] - PX[ia];
-                    let dy = PY[ib] - PY[ia];
-                    let rr = radius_of(MS[ia]) + radius_of(MS[ib]);
+                    let ib = st.heavy[b] as usize;
+                    let dx = st.px[ib] - st.px[ia];
+                    let dy = st.py[ib] - st.py[ia];
+                    let rr = radius_of(st.ms[ia]) + radius_of(st.ms[ib]);
                     if dx * dx + dy * dy < rr * rr {
-                        let m = MS[ia] + MS[ib];
-                        PX[ia] = (PX[ia] * MS[ia] + PX[ib] * MS[ib]) / m;
-                        PY[ia] = (PY[ia] * MS[ia] + PY[ib] * MS[ib]) / m;
-                        VX[ia] = (VX[ia] * MS[ia] + VX[ib] * MS[ib]) / m;
-                        VY[ia] = (VY[ia] * MS[ia] + VY[ib] * MS[ib]) / m;
-                        MS[ia] = m;
-                        remove(ib);
+                        let m = st.ms[ia] + st.ms[ib];
+                        st.px[ia] = (st.px[ia] * st.ms[ia] + st.px[ib] * st.ms[ib]) / m;
+                        st.py[ia] = (st.py[ia] * st.ms[ia] + st.py[ib] * st.ms[ib]) / m;
+                        st.vx[ia] = (st.vx[ia] * st.ms[ia] + st.vx[ib] * st.ms[ib]) / m;
+                        st.vy[ia] = (st.vy[ia] * st.ms[ia] + st.vy[ib] * st.ms[ib]) / m;
+                        st.ms[ia] = m;
+                        remove(st, ib);
                         continue 'scan;
                     }
                     b += 1;
@@ -578,9 +607,10 @@ pub extern "C" fn step(dt: f32, g: f32, eps: f32) {
         || !eps.is_finite() || eps <= 0.0 {
         return;
     }
-    unsafe {
-        collide();
-        let n = N;
+    {
+        let st = unsafe { state() };
+        collide(st, );
+        let n = st.n;
         if n == 0 {
             return;
         }
@@ -592,56 +622,56 @@ pub extern "C" fn step(dt: f32, g: f32, eps: f32) {
             while i < n {
                 let mut ax = 0.0;
                 let mut ay = 0.0;
-                let xi = PX[i];
-                let yi = PY[i];
+                let xi = st.px[i];
+                let yi = st.py[i];
                 let mut j = 0;
                 while j < n {
                     if j != i {
-                        let dx = PX[j] - xi;
-                        let dy = PY[j] - yi;
+                        let dx = st.px[j] - xi;
+                        let dy = st.py[j] - yi;
                         let d2 = dx * dx + dy * dy + e2;
                         // a = G*Mj * d / |d|^3 = G*Mj * d / (d2 * sqrt(d2))
-                        let w = g * MS[j] / (d2 * sqrt(d2));
+                        let w = g * st.ms[j] / (d2 * sqrt(d2));
                         ax += dx * w;
                         ay += dy * w;
                     }
                     j += 1;
                 }
-                AXS[i] = ax;
-                AYS[i] = ay;
+                st.axs[i] = ax;
+                st.ays[i] = ay;
                 i += 1;
             }
         } else {
             // Barnes-Hut O(N log N): 大量粒子时使用
-            build_tree();
-            if TREE_OVERFLOW {
+            build_tree(st, );
+            if st.tree_overflow {
                 // 节点数组满 (极端聚类/棋盘分布): 回退精确 O(N²), 保证不越界且物理正确
                 while i < n {
                     let mut ax = 0.0;
                     let mut ay = 0.0;
-                    let xi = PX[i];
-                    let yi = PY[i];
+                    let xi = st.px[i];
+                    let yi = st.py[i];
                     let mut j = 0;
                     while j < n {
                         if j != i {
-                            let dx = PX[j] - xi;
-                            let dy = PY[j] - yi;
+                            let dx = st.px[j] - xi;
+                            let dy = st.py[j] - yi;
                             let d2 = dx * dx + dy * dy + e2;
-                            let w = g * MS[j] / (d2 * sqrt(d2));
+                            let w = g * st.ms[j] / (d2 * sqrt(d2));
                             ax += dx * w;
                             ay += dy * w;
                         }
                         j += 1;
                     }
-                    AXS[i] = ax;
-                    AYS[i] = ay;
+                    st.axs[i] = ax;
+                    st.ays[i] = ay;
                     i += 1;
                 }
             } else {
                 while i < n {
-                    let (ax, ay) = accel_bh(i, g, e2);
-                    AXS[i] = ax;
-                    AYS[i] = ay;
+                    let (ax, ay) = accel_bh(st, i, g, e2);
+                    st.axs[i] = ax;
+                    st.ays[i] = ay;
                     i += 1;
                 }
             }
@@ -649,14 +679,14 @@ pub extern "C" fn step(dt: f32, g: f32, eps: f32) {
 
         i = 0;
         while i < n {
-            VX[i] += AXS[i] * dt;
-            VY[i] += AYS[i] * dt;
-            PX[i] += VX[i] * dt;
-            PY[i] += VY[i] * dt;
+            st.vx[i] += st.axs[i] * dt;
+            st.vy[i] += st.ays[i] * dt;
+            st.px[i] += st.vx[i] * dt;
+            st.py[i] += st.vy[i] * dt;
             i += 1;
         }
 
-        collide();
+        collide(st, );
     }
 }
 
@@ -679,9 +709,10 @@ pub extern "C" fn preview(
         || !eps.is_finite() || eps <= 0.0 {
         return 0;
     }
-    unsafe {
-        let n = N;
-        PNC = 0;
+    {
+        let st = unsafe { state() };
+        let n = st.n;
+        st.pnc = 0;
         if n == 0 {
             return 0;
         }
@@ -691,19 +722,19 @@ pub extern "C" fn preview(
         let mut y = y0;
         let mut vx = vx0;
         let mut vy = vy0;
-        PB[0] = x;
-        PB[1] = y;
-        PNC = 1;
+        st.pb[0] = x;
+        st.pb[1] = y;
+        st.pnc = 1;
         let mut s = 0;
-        while s < steps && PNC < PREV_PTS {
+        while s < steps && st.pnc < PREV_PTS {
             let mut ax = 0.0;
             let mut ay = 0.0;
             let mut j = 0;
             while j < n {
-                let dx = PX[j] - x;
-                let dy = PY[j] - y;
+                let dx = st.px[j] - x;
+                let dy = st.py[j] - y;
                 let d2 = dx * dx + dy * dy + e2;
-                let w = g * MS[j] / (d2 * sqrt(d2));
+                let w = g * st.ms[j] / (d2 * sqrt(d2));
                 ax += dx * w;
                 ay += dy * w;
                 j += 1;
@@ -712,11 +743,11 @@ pub extern "C" fn preview(
             vy += ay * dt;
             x += vx * dt;
             y += vy * dt;
-            PB[2 * PNC] = x;
-            PB[2 * PNC + 1] = y;
-            PNC += 1;
+            st.pb[2 * st.pnc] = x;
+            st.pb[2 * st.pnc + 1] = y;
+            st.pnc += 1;
             s += 1;
         }
-        PNC as u32
+        st.pnc as u32
     }
 }

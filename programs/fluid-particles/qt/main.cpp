@@ -41,6 +41,7 @@
 #include <thread>
 #include "sim.h"
 #include "ps_common.h"
+#include "ps_safe.h"
 
 // ---- 命令行选项 ----
 static bool g_benchMode = false;
@@ -296,7 +297,6 @@ protected:
       m_field.assign(cells, 0.f);
       m_speed.assign(cells, 0.f);
     } else if (geomChanged || m_lastRow1 < 0) {
-      // 尺寸变化/上一帧无有效包围盒: 全量清零, 避免旧分辨率残留污染新帧
       std::fill(m_field.begin(), m_field.end(), 0.f);
       std::fill(m_speed.begin(), m_speed.end(), 0.f);
     } else if (m_lastRow1 >= 0) {
@@ -830,9 +830,8 @@ int main(int argc, char** argv) {
       g_autotune = true;
     } else if (!strcmp(argv[i], "--bench")) {
       if (i + 1 >= argc) { fprintf(stderr, "error: --bench 需要秒数\n"); return 1; }
-      char* end = nullptr;
-      const double v = strtod(argv[++i], &end);
-      if (!end || *end != '\0' || !std::isfinite(v) || v <= 0.0 || v > 3600.0) {
+      double v = 0;
+      if (!ps::parse_bounded_arg(argv[++i], 0.0, 3600.0, v) || v <= 0.0) {
         fprintf(stderr, "error: --bench 需为 (0, 3600] 内有限数\n");
         return 1;
       }
